@@ -263,6 +263,75 @@ int main() {
         REQUIRE(world.player.blanks == 3);
     }
 
-    std::printf("chamberborn_smoke: all 12 deterministic tests passed.\n");
+    // 13. Weapon Aspect unlock, save round-trip, and Awakened BeeHive mag boost
+    {
+        MetaSaveData meta;
+        meta.brass_casings = 50;
+        REQUIRE(buy_or_toggle_aspect(meta, WeaponId::TheBeeHive));
+        REQUIRE(meta.brass_casings == 20);
+        REQUIRE(is_aspect_unlocked(meta, WeaponId::TheBeeHive));
+        REQUIRE(is_aspect_selected(meta, WeaponId::TheBeeHive));
+
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(serialize_save(meta), loaded));
+        REQUIRE(is_aspect_unlocked(loaded, WeaponId::TheBeeHive));
+        REQUIRE(is_aspect_selected(loaded, WeaponId::TheBeeHive));
+
+        GameWorld world;
+        world.reset(WeaponId::TheBeeHive, WeaponId::RevolverOfAsh, 0);
+        world.apply_meta_upgrades(loaded);
+        REQUIRE(world.player.slots[0].aspect == AspectId::Awakened);
+        REQUIRE(GameWorld::effective_mag_size(world.player.slots[0]) == 10);
+        REQUIRE(world.player.slots[0].ammo == 10);
+    }
+
+    // 14. Endless Chaos Spire (Rooms 16+) scaling & cycling boss
+    {
+        GameWorld world;
+        world.enter_endless_spire();
+        REQUIRE(world.endless_mode);
+        REQUIRE(world.room_index == 16);
+        REQUIRE(world.phase == RunPhase::Combat);
+        REQUIRE(world.current_biome() == BiomeId::BrassCatacombs);
+
+        world.jump_to_room(20);
+        bool found_boss = false;
+        for (const auto& e : world.enemies) {
+            if (e.active && (e.kind == EnemyKind::GrandCaliberBoss ||
+                             e.kind == EnemyKind::FurnaceWardenBoss ||
+                             e.kind == EnemyKind::ChronosAutomatonBoss)) {
+                found_boss = true;
+                break;
+            }
+        }
+        REQUIRE(found_boss);
+    }
+
+    // 15. Awakened RevolverOfAsh ignites enemies & deals boosted damage
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.player.slots[0].aspect = AspectId::Awakened;
+        for (auto& e : world.enemies) e.active = false;
+        world.enemies[0].active = true;
+        world.enemies[0].kind = EnemyKind::ShellKin;
+        world.enemies[0].x = world.player.x + 80.0f;
+        world.enemies[0].y = world.player.y;
+        world.enemies[0].hp = 100.0f;
+        world.enemies[0].max_hp = 100.0f;
+        world.enemies[0].radius = 18.0f;
+
+        PlayerInput in{};
+        in.aim_x = 1.0f;
+        in.aim_y = 0.0f;
+        in.fire_held = true;
+        world.step(0.016f, in);
+        in.fire_held = false;
+        for (int i = 0; i < 20; ++i) world.step(0.016f, in);
+        REQUIRE(world.enemies[0].hp < 75.0f);
+        REQUIRE(world.enemies[0].burn_timer > 0.0f);
+    }
+
+    std::printf("chamberborn_smoke: all 15 deterministic tests passed.\n");
     return 0;
 }

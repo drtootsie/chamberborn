@@ -233,6 +233,7 @@ int main(int, char**) {
     int selected_primary = 0;
     int selected_secondary = 2; // TheBeeHive
     bool in_hub = true;
+    bool paused = false;
     chamberborn::GameWorld world;
     world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                 static_cast<chamberborn::WeaponId>(selected_secondary),
@@ -260,13 +261,22 @@ int main(int, char**) {
                 pad = SDL_GameControllerOpen(ev.cdevice.which);
             }
             if (ev.type == SDL_KEYDOWN) {
-                if (ev.key.keysym.sym == SDLK_ESCAPE) running = false;
+                if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                    if (in_hub) running = false;
+                    else if (world.phase == chamberborn::RunPhase::Combat) paused = !paused;
+                }
                 if (in_hub) {
                     if (ev.key.keysym.sym == SDLK_q) {
                         selected_primary = (selected_primary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
                     }
                     if (ev.key.keysym.sym == SDLK_TAB) {
                         selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.key.keysym.sym == SDLK_4 || ev.key.keysym.sym == SDLK_LEFT) {
+                        if (chamberborn::buy_or_toggle_aspect(meta_save, static_cast<chamberborn::WeaponId>(selected_primary))) flush_save();
+                    }
+                    if (ev.key.keysym.sym == SDLK_5 || ev.key.keysym.sym == SDLK_RIGHT) {
+                        if (chamberborn::buy_or_toggle_aspect(meta_save, static_cast<chamberborn::WeaponId>(selected_secondary))) flush_save();
                     }
                     if (ev.key.keysym.sym == SDLK_h) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
@@ -283,11 +293,26 @@ int main(int, char**) {
                     }
                     if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
                         in_hub = false;
+                        paused = false;
                         run_recorded = false;
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                                     static_cast<chamberborn::WeaponId>(selected_secondary),
                                     meta_save.heat_level);
                         world.apply_meta_upgrades(meta_save);
+                    }
+                } else if (paused) {
+                    if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
+                        paused = false;
+                    } else if (ev.key.keysym.sym == SDLK_r) {
+                        paused = false;
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    } else if (ev.key.keysym.sym == SDLK_TAB) {
+                        paused = false;
+                        in_hub = true;
                     }
                 } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.key.keysym.sym == SDLK_1) world.choose_draft_boon(0);
@@ -297,8 +322,22 @@ int main(int, char**) {
                     if (ev.key.keysym.sym == SDLK_1) world.choose_shrine_option(0);
                     if (ev.key.keysym.sym == SDLK_2) world.choose_shrine_option(1);
                     if (ev.key.keysym.sym == SDLK_3) world.choose_shrine_option(2);
-                } else if (world.phase == chamberborn::RunPhase::Victory ||
-                           world.phase == chamberborn::RunPhase::GameOver) {
+                } else if (world.phase == chamberborn::RunPhase::Victory) {
+                    if (ev.key.keysym.sym == SDLK_TAB) {
+                        in_hub = true;
+                    }
+                    if (ev.key.keysym.sym == SDLK_r) {
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    }
+                    if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
+                        run_recorded = false;
+                        world.enter_endless_spire();
+                    }
+                } else if (world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.key.keysym.sym == SDLK_TAB) {
                         in_hub = true;
                     }
@@ -323,6 +362,12 @@ int main(int, char**) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
                         selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
                     }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
+                        if (chamberborn::buy_or_toggle_aspect(meta_save, static_cast<chamberborn::WeaponId>(selected_primary))) flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+                        if (chamberborn::buy_or_toggle_aspect(meta_save, static_cast<chamberborn::WeaponId>(selected_secondary))) flush_save();
+                    }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
                         flush_save();
@@ -339,11 +384,29 @@ int main(int, char**) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
                         ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
                         in_hub = false;
+                        paused = false;
                         run_recorded = false;
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                                     static_cast<chamberborn::WeaponId>(selected_secondary),
                                     meta_save.heat_level);
                         world.apply_meta_upgrades(meta_save);
+                    }
+                } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START &&
+                           world.phase == chamberborn::RunPhase::Combat) {
+                    paused = !paused;
+                } else if (paused) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
+                        paused = false;
+                    } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
+                        paused = false;
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
+                        paused = false;
+                        in_hub = true;
                     }
                 } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) world.choose_draft_boon(0);
@@ -353,8 +416,23 @@ int main(int, char**) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) world.choose_shrine_option(0);
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) world.choose_shrine_option(1);
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) world.choose_shrine_option(2);
-                } else if (world.phase == chamberborn::RunPhase::Victory ||
-                           world.phase == chamberborn::RunPhase::GameOver) {
+                } else if (world.phase == chamberborn::RunPhase::Victory) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
+                        in_hub = true;
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
+                        ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                        run_recorded = false;
+                        world.enter_endless_spire();
+                    }
+                } else if (world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
                         in_hub = true;
                     }
@@ -431,7 +509,7 @@ int main(int, char**) {
         prev_swap = swap_now;
         prev_interact = interact_now;
 
-        if (!in_hub) {
+        if (!in_hub && !paused) {
             world.step(dt, input);
         }
         if (!run_recorded && (world.phase == chamberborn::RunPhase::Victory ||
@@ -473,25 +551,40 @@ int main(int, char**) {
                           meta_save.brass_casings, meta_save.best_room, meta_save.victories);
             draw_text(renderer, hbuf, 160, 110, 2, {180, 230, 255, 255});
 
-            std::snprintf(hbuf, sizeof(hbuf), "[Q/LB] PRIMARY: %s",
-                          chamberborn::get_weapon_spec(static_cast<chamberborn::WeaponId>(selected_primary)).name);
-            draw_text(renderer, hbuf, 160, 170, 2, {255, 235, 160, 255});
-            std::snprintf(hbuf, sizeof(hbuf), "[TAB/Y] SIDEARM: %s",
-                          chamberborn::get_weapon_spec(static_cast<chamberborn::WeaponId>(selected_secondary)).name);
-            draw_text(renderer, hbuf, 160, 205, 2, {255, 235, 160, 255});
-            std::snprintf(hbuf, sizeof(hbuf), "[H/DPAD-UP] PACT OF CALIBER HEAT: %d / 5", meta_save.heat_level);
-            draw_text(renderer, hbuf, 160, 240, 2, {255, 140, 90, 255});
+            auto p_id = static_cast<chamberborn::WeaponId>(selected_primary);
+            auto s_id = static_cast<chamberborn::WeaponId>(selected_secondary);
+            auto p_asp = chamberborn::is_aspect_selected(meta_save, p_id) ? chamberborn::AspectId::Awakened : chamberborn::AspectId::Standard;
+            auto s_asp = chamberborn::is_aspect_selected(meta_save, s_id) ? chamberborn::AspectId::Awakened : chamberborn::AspectId::Standard;
 
-            draw_text(renderer, "FOUNDRY UPGRADES:", 160, 300, 2, {220, 190, 120, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[Q/LB] PRIMARY: %s (%s)",
+                          chamberborn::get_weapon_spec(p_id).name,
+                          chamberborn::get_aspect_name(p_id, p_asp));
+            draw_text(renderer, hbuf, 120, 155, 2, {255, 235, 160, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[4/DPAD-L] PRIMARY ASPECT: %s",
+                          chamberborn::is_aspect_unlocked(meta_save, p_id) ? "TOGGLE" : "UNLOCK (30C)");
+            draw_text(renderer, hbuf, 140, 182, 2, {160, 240, 200, 255});
+
+            std::snprintf(hbuf, sizeof(hbuf), "[TAB/Y] SIDEARM: %s (%s)",
+                          chamberborn::get_weapon_spec(s_id).name,
+                          chamberborn::get_aspect_name(s_id, s_asp));
+            draw_text(renderer, hbuf, 120, 215, 2, {255, 235, 160, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[5/DPAD-R] SIDEARM ASPECT: %s",
+                          chamberborn::is_aspect_unlocked(meta_save, s_id) ? "TOGGLE" : "UNLOCK (30C)");
+            draw_text(renderer, hbuf, 140, 242, 2, {160, 240, 200, 255});
+
+            std::snprintf(hbuf, sizeof(hbuf), "[H/DPAD-UP] PACT OF CALIBER HEAT: %d / 5", meta_save.heat_level);
+            draw_text(renderer, hbuf, 120, 278, 2, {255, 140, 90, 255});
+
+            draw_text(renderer, "FOUNDRY UPGRADES:", 120, 322, 2, {220, 190, 120, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[1/X] VITALITY (%d/3) +15 MAX HP - %d CASINGS",
                           meta_save.vitality_rank, chamberborn::upgrade_cost(0, meta_save.vitality_rank));
-            draw_text(renderer, hbuf, 180, 335, 2, {130, 255, 170, 255});
+            draw_text(renderer, hbuf, 140, 355, 2, {130, 255, 170, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[2/B] PLATING  (%d/2) +1 ARMOR  - %d CASINGS",
                           meta_save.armor_rank, chamberborn::upgrade_cost(1, meta_save.armor_rank));
-            draw_text(renderer, hbuf, 180, 368, 2, {130, 220, 255, 255});
+            draw_text(renderer, hbuf, 140, 388, 2, {130, 220, 255, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[3/RB] RESONATOR (%d/2) +1 BLANK  - %d CASINGS",
                           meta_save.blank_rank, chamberborn::upgrade_cost(2, meta_save.blank_rank));
-            draw_text(renderer, hbuf, 180, 401, 2, {210, 170, 255, 255});
+            draw_text(renderer, hbuf, 140, 421, 2, {210, 170, 255, 255});
 
             draw_text(renderer, "PRESS [ENTER / A / START] TO DESCEND", 210, 495, 2, {255, 220, 110, 255});
             SDL_RenderPresent(renderer);
@@ -514,25 +607,41 @@ int main(int, char**) {
         const auto& w = world.current_weapon();
         const auto& spec = chamberborn::get_weapon_spec(w.id);
         std::snprintf(buf, sizeof(buf), "%s  [%d/%d]%s",
-                      spec.name, w.ammo, spec.mag_size, w.reloading ? " RELOAD!" : "");
+                      spec.name, w.ammo, chamberborn::GameWorld::effective_mag_size(w), w.reloading ? " RELOAD!" : "");
         draw_text(renderer, buf, 16, 38, 2, {180, 230, 255, 255});
 
         const char* biome_name = "CATACOMB";
         if (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry) biome_name = "FOUNDRY";
         else if (world.current_biome() == chamberborn::BiomeId::ClockworkVault) biome_name = "VAULT";
-        std::snprintf(buf, sizeof(buf), "%s %d/%d  H:%d  CASINGS:%d",
-                      biome_name,
-                      world.room_index, world.total_rooms, world.heat_level,
-                      meta_save.brass_casings + world.casings_earned);
-        draw_text(renderer, buf, 520, 14, 2, {220, 190, 120, 255});
-
-        if (world.has_duo_acid_rain() || world.has_duo_molten_mirror() ||
-            world.has_duo_overclocked() || world.has_duo_volt_venom() ||
-            world.has_duo_chrono_forge() || world.has_duo_iron_tempest()) {
-            draw_text(renderer, "DUO SYNERGY ACTIVE!", 520, 38, 2, {120, 255, 190, 255});
+        if (world.endless_mode) {
+            std::snprintf(buf, sizeof(buf), "SPIRE-%s R%d  H:%d  C:%d",
+                          biome_name, world.room_index, world.heat_level,
+                          meta_save.brass_casings + world.casings_earned);
         } else {
-            draw_text(renderer, "F/A:FLIP TABLE  RB:BASH", 520, 38, 2, {160, 155, 180, 255});
+            std::snprintf(buf, sizeof(buf), "%s %d/%d  H:%d  C:%d",
+                          biome_name, world.room_index, world.total_rooms, world.heat_level,
+                          meta_save.brass_casings + world.casings_earned);
         }
+        draw_text(renderer, buf, 500, 14, 2, {220, 190, 120, 255});
+
+        auto patron_tag = [](chamberborn::PatronId p) -> const char* {
+            switch (p) {
+                case chamberborn::PatronId::Pyre: return "PYR";
+                case chamberborn::PatronId::Miasma: return "MIA";
+                case chamberborn::PatronId::Keraunos: return "KER";
+                case chamberborn::PatronId::Aegis9: return "AEG";
+                case chamberborn::PatronId::Kronik: return "KRN";
+                default: return "---";
+            }
+        };
+        bool duo = world.has_duo_acid_rain() || world.has_duo_molten_mirror() ||
+                   world.has_duo_overclocked() || world.has_duo_volt_venom() ||
+                   world.has_duo_chrono_forge() || world.has_duo_iron_tempest();
+        std::snprintf(buf, sizeof(buf), "BOONS[%s %s %s %s]%s",
+                      patron_tag(world.player.boons[0]), patron_tag(world.player.boons[1]),
+                      patron_tag(world.player.boons[2]), patron_tag(world.player.boons[3]),
+                      duo ? " DUO!" : "");
+        draw_text(renderer, buf, 500, 38, 2, duo ? SDL_Color{120, 255, 190, 255} : SDL_Color{170, 200, 230, 255});
 
         // Arena
         const int y_off = 64 + shake_y;
@@ -705,8 +814,37 @@ int main(int, char**) {
                         static_cast<int>(b.radius));
         }
 
-        // Boon Draft Overlay
-        if (world.phase == chamberborn::RunPhase::BoonDraft) {
+        // Boss Health Bar (top of arena)
+        for (const auto& e : world.enemies) {
+            if (!e.active) continue;
+            if (e.kind == chamberborn::EnemyKind::GrandCaliberBoss ||
+                e.kind == chamberborn::EnemyKind::FurnaceWardenBoss ||
+                e.kind == chamberborn::EnemyKind::ChronosAutomatonBoss) {
+                const char* boss_name = "GRAND CALIBER";
+                if (e.kind == chamberborn::EnemyKind::FurnaceWardenBoss) boss_name = "FURNACE WARDEN";
+                else if (e.kind == chamberborn::EnemyKind::ChronosAutomatonBoss) boss_name = "CHRONOS AUTOMATON";
+                draw_text(renderer, boss_name, 340, 72, 2, {255, 210, 120, 255});
+                SDL_SetRenderDrawColor(renderer, 40, 20, 28, 220);
+                SDL_Rect bar_bg{240, 92, 480, 14};
+                SDL_RenderFillRect(renderer, &bar_bg);
+                float ratio = std::max(0.0f, std::min(1.0f, e.hp / std::max(1.0f, e.max_hp)));
+                SDL_SetRenderDrawColor(renderer, 235, 70, 90, 255);
+                SDL_Rect bar_fill{242, 94, static_cast<int>(476.0f * ratio), 10};
+                SDL_RenderFillRect(renderer, &bar_fill);
+                break;
+            }
+        }
+
+        // Overlays
+        if (paused) {
+            SDL_SetRenderDrawColor(renderer, 12, 10, 20, 225);
+            SDL_Rect ov{200, 170, 560, 260};
+            SDL_RenderFillRect(renderer, &ov);
+            draw_text(renderer, "PAUSED", 415, 195, 3, {255, 220, 110, 255});
+            draw_text(renderer, "[A / ENTER] RESUME", 300, 265, 2, {130, 255, 170, 255});
+            draw_text(renderer, "[X / R] RESTART RUN", 300, 305, 2, {130, 220, 255, 255});
+            draw_text(renderer, "[Y / TAB] FOUNDRY HUB", 300, 345, 2, {255, 180, 130, 255});
+        } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
             SDL_SetRenderDrawColor(renderer, 12, 10, 20, 220);
             SDL_Rect ov{120, 130, 720, 340};
             SDL_RenderFillRect(renderer, &ov);
@@ -728,7 +866,8 @@ int main(int, char**) {
             draw_text(renderer, "[2/X] SOUL RESONATOR (+2 BLANKS) - 12 CASINGS", 160, 285, 2, {130, 220, 255, 255});
             draw_text(renderer, "[3/B] CLAIM PATRON BOON & DESCEND (FREE)", 160, 345, 2, {255, 210, 120, 255});
         } else if (world.phase == chamberborn::RunPhase::Victory) {
-            draw_text(renderer, "VICTORY! CLOCKWORK VAULT CLEARED! (ENTER/A:RETRY TAB/Y:HUB)", 110, 290, 2, {120, 255, 160, 255});
+            draw_text(renderer, "VICTORY! VAULT CLEARED!", 310, 255, 2, {120, 255, 160, 255});
+            draw_text(renderer, "[ENTER/A] ENDLESS CHAOS SPIRE (R16+)  [R/X] RETRY  [TAB/Y] HUB", 70, 295, 2, {255, 220, 120, 255});
         } else if (world.phase == chamberborn::RunPhase::GameOver) {
             draw_text(renderer, "SLAIN IN THE ARMORY (ENTER/A:RETRY  TAB/Y:HUB)", 150, 290, 2, {255, 100, 100, 255});
         }
