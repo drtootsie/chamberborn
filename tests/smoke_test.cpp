@@ -95,6 +95,46 @@ int main() {
         REQUIRE(world.active_enemy_bullet_count() == 0);
     }
 
-    std::printf("chamberborn_smoke: all 4 deterministic tests passed.\n");
+    // 5. Cover Table flipping blocks enemy bullets
+    {
+        GameWorld world;
+        world.player.x = world.tables[0].x;
+        world.player.y = world.tables[0].y;
+        PlayerInput flip{};
+        flip.interact_pressed = true;
+        world.step(0.016f, flip);
+        REQUIRE(world.flipped_tables == 1);
+        REQUIRE(world.tables[0].state == TableState::Flipped);
+
+        // Spawn an enemy bullet hitting the flipped table
+        for (auto& b : world.bullets) {
+            if (!b.active) {
+                b.active = true;
+                b.from_player = false;
+                b.x = world.tables[0].x;
+                b.y = world.tables[0].y;
+                b.vx = 0.0f;
+                b.vy = 0.0f;
+                b.radius = 5.0f;
+                b.damage = 20.0f;
+                b.life = 2.0f;
+                break;
+            }
+        }
+        float hp_before = world.tables[0].hp;
+        world.step(0.016f, PlayerInput{});
+        REQUIRE(world.tables[0].hp < hp_before);
+    }
+
+    // 6. Duo Synergy detection (Keraunos + Miasma = Acid Rain)
+    {
+        GameWorld world;
+        world.grant_boon(PatronId::Keraunos, BoonSlot::ActiveReload);
+        world.grant_boon(PatronId::Miasma, BoonSlot::GunBash);
+        REQUIRE(world.has_duo_acid_rain());
+        REQUIRE(!world.has_duo_molten_mirror());
+    }
+
+    std::printf("chamberborn_smoke: all 6 deterministic tests passed.\n");
     return 0;
 }
