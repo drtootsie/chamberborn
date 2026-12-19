@@ -217,6 +217,52 @@ int main() {
         REQUIRE(loaded.victories == 2);
     }
 
-    std::printf("chamberborn_smoke: all 10 deterministic tests passed.\n");
+    // 11. Biome 3 Clockwork Vault, Boss 3, and ShrineShop transition
+    {
+        GameWorld world;
+        world.jump_to_room(15);
+        REQUIRE(world.current_biome() == BiomeId::ClockworkVault);
+        REQUIRE(world.active_enemy_count() == 1);
+        REQUIRE(world.enemies[0].kind == EnemyKind::ChronosAutomatonBoss);
+
+        world.jump_to_room(5);
+        world.casings_earned = 20;
+        world.enemies[0].active = false;
+        world.step(0.016f, PlayerInput{});
+        REQUIRE(world.phase == RunPhase::ShrineShop);
+        world.choose_shrine_option(0); // Repair Plating (-15 casings)
+        REQUIRE(world.casings_earned == 5);
+        world.choose_shrine_option(2); // Claim Boon & advance to Room 6
+        REQUIRE(world.phase == RunPhase::Combat);
+        REQUIRE(world.room_index == 6);
+        REQUIRE(world.current_biome() == BiomeId::GunpowderFoundry);
+    }
+
+    // 12. Casing Foundry Hub upgrades + MetaSaveData persistence
+    {
+        MetaSaveData meta;
+        meta.brass_casings = 120;
+        REQUIRE(buy_foundry_upgrade(meta, 0)); // Vitality (-25)
+        REQUIRE(buy_foundry_upgrade(meta, 1)); // Armor (-40)
+        REQUIRE(buy_foundry_upgrade(meta, 2)); // Blanks (-35)
+        REQUIRE(meta.brass_casings == 20);
+        REQUIRE(meta.vitality_rank == 1);
+        REQUIRE(meta.armor_rank == 1);
+        REQUIRE(meta.blank_rank == 1);
+
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(serialize_save(meta), loaded));
+        REQUIRE(loaded.vitality_rank == 1);
+        REQUIRE(loaded.armor_rank == 1);
+        REQUIRE(loaded.blank_rank == 1);
+
+        GameWorld world;
+        world.apply_meta_upgrades(loaded);
+        REQUIRE(world.player.max_hp == 115);
+        REQUIRE(world.player.armor == 2);
+        REQUIRE(world.player.blanks == 3);
+    }
+
+    std::printf("chamberborn_smoke: all 12 deterministic tests passed.\n");
     return 0;
 }

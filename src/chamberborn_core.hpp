@@ -125,7 +125,8 @@ struct Bullet {
 
 enum class BiomeId : uint8_t {
     BrassCatacombs = 0,
-    GunpowderFoundry
+    GunpowderFoundry,
+    ClockworkVault
 };
 
 enum class EnemyKind : uint8_t {
@@ -136,7 +137,10 @@ enum class EnemyKind : uint8_t {
     GrandCaliberBoss,
     CrucibleBrute,
     FuseImp,
-    FurnaceWardenBoss
+    FurnaceWardenBoss,
+    PendulumKnight,
+    PrismTurret,
+    ChronosAutomatonBoss
 };
 
 struct Enemy {
@@ -189,8 +193,42 @@ struct MetaSaveData {
     int total_kills = 0;
     int total_runs = 0;
     int victories = 0;
-    uint32_t unlocked_weapons_mask = 0x3Fu; // All 6 weapons unlocked by default for immediate play; casings upgrade Heat/stats
+    int vitality_rank = 0;
+    int armor_rank = 0;
+    int blank_rank = 0;
+    uint32_t unlocked_weapons_mask = 0x3Fu;
 };
+
+inline int upgrade_cost(int slot, int rank) {
+    if (slot == 0) return 25 * (rank + 1); // Vitality (max 3)
+    if (slot == 1) return 40 * (rank + 1); // Armor (max 2)
+    return 35 * (rank + 1);                // Blanks (max 2)
+}
+
+inline bool buy_foundry_upgrade(MetaSaveData& data, int slot) {
+    if (slot == 0 && data.vitality_rank < 3) {
+        int cost = upgrade_cost(0, data.vitality_rank);
+        if (data.brass_casings < cost) return false;
+        data.brass_casings -= cost;
+        data.vitality_rank++;
+        return true;
+    }
+    if (slot == 1 && data.armor_rank < 2) {
+        int cost = upgrade_cost(1, data.armor_rank);
+        if (data.brass_casings < cost) return false;
+        data.brass_casings -= cost;
+        data.armor_rank++;
+        return true;
+    }
+    if (slot == 2 && data.blank_rank < 2) {
+        int cost = upgrade_cost(2, data.blank_rank);
+        if (data.brass_casings < cost) return false;
+        data.brass_casings -= cost;
+        data.blank_rank++;
+        return true;
+    }
+    return false;
+}
 
 inline std::string serialize_save(const MetaSaveData& data) {
     std::ostringstream out;
@@ -201,6 +239,9 @@ inline std::string serialize_save(const MetaSaveData& data) {
         << "total_kills=" << data.total_kills << "\n"
         << "total_runs=" << data.total_runs << "\n"
         << "victories=" << data.victories << "\n"
+        << "vitality_rank=" << data.vitality_rank << "\n"
+        << "armor_rank=" << data.armor_rank << "\n"
+        << "blank_rank=" << data.blank_rank << "\n"
         << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n";
     return out.str();
 }
@@ -224,6 +265,9 @@ inline bool deserialize_save(const std::string& text, MetaSaveData& out) {
             else if (key == "total_kills") { out.total_kills = std::max(0, iv); any = true; }
             else if (key == "total_runs") { out.total_runs = std::max(0, iv); any = true; }
             else if (key == "victories") { out.victories = std::max(0, iv); any = true; }
+            else if (key == "vitality_rank") { out.vitality_rank = std::clamp(iv, 0, 3); any = true; }
+            else if (key == "armor_rank") { out.armor_rank = std::clamp(iv, 0, 2); any = true; }
+            else if (key == "blank_rank") { out.blank_rank = std::clamp(iv, 0, 2); any = true; }
             else if (key == "unlocked_weapons_mask") { out.unlocked_weapons_mask = static_cast<uint32_t>(std::max(1, iv)); any = true; }
         } catch (...) {
             continue;
@@ -291,6 +335,7 @@ struct HazardPool {
 enum class RunPhase : uint8_t {
     Combat = 0,
     BoonDraft,
+    ShrineShop,
     Victory,
     GameOver
 };
@@ -322,7 +367,7 @@ public:
 
     RunPhase phase = RunPhase::Combat;
     int room_index = 1;
-    int total_rooms = 10;
+    int total_rooms = 15;
     int heat_level = 0;
     int kills = 0;
     int urns_broken = 0;
@@ -371,8 +416,17 @@ public:
         spawn_room(room_index);
     }
 
+    void apply_meta_upgrades(const MetaSaveData& meta) {
+        player.max_hp = 100 + meta.vitality_rank * 15;
+        player.hp = player.max_hp;
+        player.armor = 1 + meta.armor_rank;
+        player.blanks = 2 + meta.blank_rank;
+    }
+
     BiomeId current_biome() const {
-        return (room_index <= 5) ? BiomeId::BrassCatacombs : BiomeId::GunpowderFoundry;
+        if (room_index <= 5) return BiomeId::BrassCatacombs;
+        if (room_index <= 10) return BiomeId::GunpowderFoundry;
+        return BiomeId::ClockworkVault;
     }
 
     WeaponState& current_weapon() { return player.slots[player.active_slot]; }
@@ -419,6 +473,25 @@ public:
         room_index++;
         phase = RunPhase::Combat;
         spawn_room(room_index);
+    }
+
+    void choose_shrine_option(int idx) {
+        if (phase != RunPhase::ShrineShop) return;
+        if (idx == 0 && casings_earned >= 15) {
+            casings_earned -= 15;
+            player.hp = std::min(player.max_hp, player.hp + 35);
+            player.armor = std::min(4, player.armor + 1);
+        } else if (idx == 1 && casings_earned >= 12) {
+            casings_earned -= 12;
+            player.blanks = std::min(4, player.blanks + 2);
+        }
+        // idx == 2 (or after buying) advances to next biome with a Boon
+        if (idx == 2) {
+            grant_boon(draft_choices[0].patron, draft_choices[0].slot);
+            room_index++;
+            phase = RunPhase::Combat;
+            spawn_room(room_index);
+        }
     }
 
     void jump_to_room(int room) {
@@ -594,6 +667,21 @@ private:
                         e.max_hp = 920.0f;
                         e.fire_timer = 0.75f;
                         break;
+                    case EnemyKind::PendulumKnight:
+                        e.radius = 20.0f;
+                        e.max_hp = 140.0f;
+                        e.fire_timer = 1.4f;
+                        break;
+                    case EnemyKind::PrismTurret:
+                        e.radius = 17.0f;
+                        e.max_hp = 85.0f;
+                        e.fire_timer = 1.6f;
+                        break;
+                    case EnemyKind::ChronosAutomatonBoss:
+                        e.radius = 38.0f;
+                        e.max_hp = 1150.0f;
+                        e.fire_timer = 0.65f;
+                        break;
                 }
                 e.max_hp *= (1.0f + 0.12f * static_cast<float>(heat_level));
                 e.hp = e.max_hp;
@@ -614,7 +702,7 @@ private:
         player.blanks = std::min(3, player.blanks + 1);
 
         // Spawn Cover Tables (Gungeon style)
-        int table_count = (room == 5 || room >= total_rooms) ? 2 : 3;
+        int table_count = (room == 5 || room == 10 || room >= total_rooms) ? 2 : 3;
         for (int i = 0; i < table_count; ++i) {
             tables[i].active = true;
             tables[i].state = TableState::Unflipped;
@@ -633,18 +721,29 @@ private:
             spawn_enemy(EnemyKind::GrandCaliberBoss, kArenaWidth * 0.5f, kArenaHeight * 0.28f);
             return;
         }
-        if (room >= total_rooms) {
+        if (room == 10) {
             spawn_enemy(EnemyKind::FurnaceWardenBoss, kArenaWidth * 0.5f, kArenaHeight * 0.26f);
             return;
         }
+        if (room >= total_rooms) {
+            spawn_enemy(EnemyKind::ChronosAutomatonBoss, kArenaWidth * 0.5f, kArenaHeight * 0.25f);
+            return;
+        }
 
-        bool foundry = (room >= 6);
-        int count = foundry ? (4 + (room - 5)) : (3 + room);
+        bool foundry = (room >= 6 && room <= 10);
+        bool vault = (room >= 11);
+        int count = vault ? (5 + (room - 10)) : (foundry ? (4 + (room - 5)) : (3 + room));
         for (int i = 0; i < count; ++i) {
             float x = rand_range(kWallMargin + 60.0f, kArenaWidth - kWallMargin - 60.0f);
             float y = rand_range(kWallMargin + 40.0f, kArenaHeight * 0.42f);
             EnemyKind kind = EnemyKind::ShellKin;
-            if (foundry) {
+            if (vault) {
+                int roll = (i + room) % 4;
+                if (roll == 0) kind = EnemyKind::PendulumKnight;
+                else if (roll == 1) kind = EnemyKind::PrismTurret;
+                else if (roll == 2) kind = EnemyKind::FuseImp;
+                else kind = EnemyKind::CrucibleBrute;
+            } else if (foundry) {
                 int roll = (i + room) % 4;
                 if (roll == 0) kind = EnemyKind::CrucibleBrute;
                 else if (roll == 1) kind = EnemyKind::FuseImp;
@@ -996,13 +1095,17 @@ private:
                 if (e.y < kWallMargin + e.radius || e.y > kArenaHeight - kWallMargin - e.radius) e.vy = -e.vy;
                 e.x = std::clamp(e.x, kWallMargin + e.radius, kArenaWidth - kWallMargin - e.radius);
                 e.y = std::clamp(e.y, kWallMargin + e.radius, kArenaHeight - kWallMargin - e.radius);
-            } else if (e.kind != EnemyKind::GrandCaliberBoss && e.kind != EnemyKind::FurnaceWardenBoss) {
+            } else if (e.kind != EnemyKind::GrandCaliberBoss &&
+                       e.kind != EnemyKind::FurnaceWardenBoss &&
+                       e.kind != EnemyKind::ChronosAutomatonBoss) {
                 float speed = 78.0f;
                 if (e.kind == EnemyKind::ShotgunDeacon) speed = 55.0f;
                 else if (e.kind == EnemyKind::CrucibleBrute) speed = 46.0f;
                 else if (e.kind == EnemyKind::FuseImp) speed = 152.0f;
-                float stop_dist = (e.kind == EnemyKind::FuseImp) ? 45.0f : 160.0f;
-                if (dist > stop_dist) {
+                else if (e.kind == EnemyKind::PendulumKnight) speed = 96.0f;
+                else if (e.kind == EnemyKind::PrismTurret) speed = 0.0f;
+                float stop_dist = (e.kind == EnemyKind::FuseImp || e.kind == EnemyKind::PendulumKnight) ? 45.0f : 160.0f;
+                if (speed > 0.0f && dist > stop_dist) {
                     e.x += (dx / dist) * speed * dt;
                     e.y += (dy / dist) * speed * dt;
                 }
@@ -1079,6 +1182,39 @@ private:
                         if (e.phase2) {
                             spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 320.0f,
                                          std::sin(ang_to_player) * 320.0f, 8.0f, 18.0f);
+                        }
+                        break;
+                    }
+                    case EnemyKind::PendulumKnight:
+                        e.fire_timer = 1.45f;
+                        for (int i = -1; i <= 1; ++i) {
+                            float a = ang_to_player + static_cast<float>(i) * 0.16f;
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 245.0f,
+                                         std::sin(a) * 245.0f, 6.0f, 14.0f);
+                        }
+                        break;
+                    case EnemyKind::PrismTurret:
+                        e.fire_timer = 1.65f;
+                        e.special_timer += 0.45f;
+                        for (int i = 0; i < 6; ++i) {
+                            float a = e.special_timer + (2.0f * kPi * static_cast<float>(i) / 6.0f);
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 215.0f,
+                                         std::sin(a) * 215.0f, 5.5f, 13.0f);
+                        }
+                        break;
+                    case EnemyKind::ChronosAutomatonBoss: {
+                        e.fire_timer = e.phase2 ? 0.42f : 0.65f;
+                        int spokes = e.phase2 ? 16 : 12;
+                        for (int i = 0; i < spokes; ++i) {
+                            float dir = (i % 2 == 0) ? 1.0f : -1.0f;
+                            float a = dir * e.special_timer * 2.2f +
+                                      (2.0f * kPi * static_cast<float>(i) / static_cast<float>(spokes));
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 240.0f,
+                                         std::sin(a) * 240.0f, 6.5f, 16.0f);
+                        }
+                        if (e.phase2) {
+                            spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 380.0f,
+                                         std::sin(ang_to_player) * 380.0f, 7.0f, 20.0f);
                         }
                         break;
                     }
@@ -1241,6 +1377,10 @@ private:
         size_t base = static_cast<size_t>((room_index * 3) % static_cast<int>(kBoonPool.size()));
         for (size_t i = 0; i < 3; ++i) {
             draft_choices[i] = kBoonPool[(base + i * 3) % kBoonPool.size()];
+        }
+        if (room_index == 5 || room_index == 10) {
+            phase = RunPhase::ShrineShop;
+            return;
         }
         phase = RunPhase::BoonDraft;
     }

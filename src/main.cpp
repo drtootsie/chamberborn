@@ -232,10 +232,12 @@ int main(int, char**) {
 
     int selected_primary = 0;
     int selected_secondary = 2; // TheBeeHive
+    bool in_hub = true;
     chamberborn::GameWorld world;
     world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                 static_cast<chamberborn::WeaponId>(selected_secondary),
                 meta_save.heat_level);
+    world.apply_meta_upgrades(meta_save);
     bool run_recorded = false;
     bool running = true;
     uint32_t prev_ticks = SDL_GetTicks();
@@ -259,14 +261,46 @@ int main(int, char**) {
             }
             if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.keysym.sym == SDLK_ESCAPE) running = false;
-                if (world.phase == chamberborn::RunPhase::BoonDraft) {
+                if (in_hub) {
+                    if (ev.key.keysym.sym == SDLK_q) {
+                        selected_primary = (selected_primary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.key.keysym.sym == SDLK_TAB) {
+                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.key.keysym.sym == SDLK_h) {
+                        meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
+                    if (ev.key.keysym.sym == SDLK_1) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 0)) flush_save();
+                    }
+                    if (ev.key.keysym.sym == SDLK_2) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 1)) flush_save();
+                    }
+                    if (ev.key.keysym.sym == SDLK_3) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 2)) flush_save();
+                    }
+                    if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
+                        in_hub = false;
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    }
+                } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.key.keysym.sym == SDLK_1) world.choose_draft_boon(0);
                     if (ev.key.keysym.sym == SDLK_2) world.choose_draft_boon(1);
                     if (ev.key.keysym.sym == SDLK_3) world.choose_draft_boon(2);
+                } else if (world.phase == chamberborn::RunPhase::ShrineShop) {
+                    if (ev.key.keysym.sym == SDLK_1) world.choose_shrine_option(0);
+                    if (ev.key.keysym.sym == SDLK_2) world.choose_shrine_option(1);
+                    if (ev.key.keysym.sym == SDLK_3) world.choose_shrine_option(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory ||
                            world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.key.keysym.sym == SDLK_TAB) {
-                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                        in_hub = true;
                     }
                     if (ev.key.keysym.sym == SDLK_h) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
@@ -277,18 +311,52 @@ int main(int, char**) {
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                                     static_cast<chamberborn::WeaponId>(selected_secondary),
                                     meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
                     }
                 }
             }
             if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                if (world.phase == chamberborn::RunPhase::BoonDraft) {
+                if (in_hub) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
+                        selected_primary = (selected_primary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
+                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                        meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 0)) flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 1)) flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
+                        if (chamberborn::buy_foundry_upgrade(meta_save, 2)) flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
+                        ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                        in_hub = false;
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
+                    }
+                } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) world.choose_draft_boon(0);
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) world.choose_draft_boon(1);
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) world.choose_draft_boon(2);
+                } else if (world.phase == chamberborn::RunPhase::ShrineShop) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) world.choose_shrine_option(0);
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) world.choose_shrine_option(1);
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) world.choose_shrine_option(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory ||
                            world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
-                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                        in_hub = true;
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
@@ -300,6 +368,7 @@ int main(int, char**) {
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                                     static_cast<chamberborn::WeaponId>(selected_secondary),
                                     meta_save.heat_level);
+                        world.apply_meta_upgrades(meta_save);
                     }
                 }
             }
@@ -362,7 +431,9 @@ int main(int, char**) {
         prev_swap = swap_now;
         prev_interact = interact_now;
 
-        world.step(dt, input);
+        if (!in_hub) {
+            world.step(dt, input);
+        }
         if (!run_recorded && (world.phase == chamberborn::RunPhase::Victory ||
                               world.phase == chamberborn::RunPhase::GameOver)) {
             run_recorded = true;
@@ -393,6 +464,40 @@ int main(int, char**) {
             }
         }
 
+        if (in_hub) {
+            SDL_SetRenderDrawColor(renderer, 18, 16, 24, 255);
+            SDL_RenderClear(renderer);
+            char hbuf[160];
+            draw_text(renderer, "CHAMBERBORN // CASING FOUNDRY HUB", 160, 48, 3, {245, 210, 110, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "BRASS CASINGS: %d   BEST ROOM: %d/15   VICTORIES: %d",
+                          meta_save.brass_casings, meta_save.best_room, meta_save.victories);
+            draw_text(renderer, hbuf, 160, 110, 2, {180, 230, 255, 255});
+
+            std::snprintf(hbuf, sizeof(hbuf), "[Q/LB] PRIMARY: %s",
+                          chamberborn::get_weapon_spec(static_cast<chamberborn::WeaponId>(selected_primary)).name);
+            draw_text(renderer, hbuf, 160, 170, 2, {255, 235, 160, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[TAB/Y] SIDEARM: %s",
+                          chamberborn::get_weapon_spec(static_cast<chamberborn::WeaponId>(selected_secondary)).name);
+            draw_text(renderer, hbuf, 160, 205, 2, {255, 235, 160, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[H/DPAD-UP] PACT OF CALIBER HEAT: %d / 5", meta_save.heat_level);
+            draw_text(renderer, hbuf, 160, 240, 2, {255, 140, 90, 255});
+
+            draw_text(renderer, "FOUNDRY UPGRADES:", 160, 300, 2, {220, 190, 120, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[1/X] VITALITY (%d/3) +15 MAX HP - %d CASINGS",
+                          meta_save.vitality_rank, chamberborn::upgrade_cost(0, meta_save.vitality_rank));
+            draw_text(renderer, hbuf, 180, 335, 2, {130, 255, 170, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[2/B] PLATING  (%d/2) +1 ARMOR  - %d CASINGS",
+                          meta_save.armor_rank, chamberborn::upgrade_cost(1, meta_save.armor_rank));
+            draw_text(renderer, hbuf, 180, 368, 2, {130, 220, 255, 255});
+            std::snprintf(hbuf, sizeof(hbuf), "[3/RB] RESONATOR (%d/2) +1 BLANK  - %d CASINGS",
+                          meta_save.blank_rank, chamberborn::upgrade_cost(2, meta_save.blank_rank));
+            draw_text(renderer, hbuf, 180, 401, 2, {210, 170, 255, 255});
+
+            draw_text(renderer, "PRESS [ENTER / A / START] TO DESCEND", 210, 495, 2, {255, 220, 110, 255});
+            SDL_RenderPresent(renderer);
+            continue;
+        }
+
         SDL_SetRenderDrawColor(renderer, 18, 16, 24, 255);
         SDL_RenderClear(renderer);
 
@@ -412,8 +517,11 @@ int main(int, char**) {
                       spec.name, w.ammo, spec.mag_size, w.reloading ? " RELOAD!" : "");
         draw_text(renderer, buf, 16, 38, 2, {180, 230, 255, 255});
 
+        const char* biome_name = "CATACOMB";
+        if (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry) biome_name = "FOUNDRY";
+        else if (world.current_biome() == chamberborn::BiomeId::ClockworkVault) biome_name = "VAULT";
         std::snprintf(buf, sizeof(buf), "%s %d/%d  H:%d  CASINGS:%d",
-                      (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry) ? "FOUNDRY" : "CATACOMB",
+                      biome_name,
                       world.room_index, world.total_rooms, world.heat_level,
                       meta_save.brass_casings + world.casings_earned);
         draw_text(renderer, buf, 520, 14, 2, {220, 190, 120, 255});
@@ -430,7 +538,11 @@ int main(int, char**) {
         const int y_off = 64 + shake_y;
         const int x_off = shake_x;
         bool foundry = (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry);
-        SDL_SetRenderDrawColor(renderer, foundry ? 46 : 34, foundry ? 26 : 30, foundry ? 24 : 42, 255);
+        bool vault = (world.current_biome() == chamberborn::BiomeId::ClockworkVault);
+        SDL_SetRenderDrawColor(renderer,
+                               vault ? 24 : (foundry ? 46 : 34),
+                               vault ? 32 : (foundry ? 26 : 30),
+                               vault ? 50 : (foundry ? 24 : 42), 255);
         SDL_Rect arena_rect{
             x_off + static_cast<int>(chamberborn::kWallMargin),
             y_off + static_cast<int>(chamberborn::kWallMargin),
@@ -438,7 +550,10 @@ int main(int, char**) {
             static_cast<int>(chamberborn::kArenaHeight - 2.0f * chamberborn::kWallMargin)};
         SDL_RenderFillRect(renderer, &arena_rect);
 
-        SDL_SetRenderDrawColor(renderer, foundry ? 225 : 165, foundry ? 95 : 125, foundry ? 45 : 65, 255);
+        SDL_SetRenderDrawColor(renderer,
+                               vault ? 110 : (foundry ? 225 : 165),
+                               vault ? 185 : (foundry ? 95 : 125),
+                               vault ? 235 : (foundry ? 45 : 65), 255);
         SDL_RenderDrawRect(renderer, &arena_rect);
 
         // Destructible Brass Urns
@@ -507,6 +622,9 @@ int main(int, char**) {
             if (e.kind == chamberborn::EnemyKind::CrucibleBrute) ec = {195, 85, 40, 255};
             if (e.kind == chamberborn::EnemyKind::FuseImp) ec = {255, 200, 65, 255};
             if (e.kind == chamberborn::EnemyKind::FurnaceWardenBoss) ec = {255, 95, 35, 255};
+            if (e.kind == chamberborn::EnemyKind::PendulumKnight) ec = {120, 175, 235, 255};
+            if (e.kind == chamberborn::EnemyKind::PrismTurret) ec = {180, 110, 255, 255};
+            if (e.kind == chamberborn::EnemyKind::ChronosAutomatonBoss) ec = {130, 230, 255, 255};
             if (e.stasis_timer > 0.0f) ec = {120, 210, 255, 255};
             else if (e.poison_timer > 0.0f) ec = {110, 220, 90, 255};
             else if (e.burn_timer > 0.0f) ec = {255, 130, 45, 255};
@@ -600,10 +718,19 @@ int main(int, char**) {
                 draw_text(renderer, buf, 160, row_y, 2, {130, 230, 255, 255});
                 draw_text(renderer, c.desc, 180, row_y + 24, 2, {220, 220, 220, 255});
             }
+        } else if (world.phase == chamberborn::RunPhase::ShrineShop) {
+            SDL_SetRenderDrawColor(renderer, 12, 10, 20, 225);
+            SDL_Rect ov{120, 130, 720, 340};
+            SDL_RenderFillRect(renderer, &ov);
+            std::snprintf(buf, sizeof(buf), "BIOME SHRINE & ARMORY (CASINGS: %d)", world.casings_earned);
+            draw_text(renderer, buf, 180, 155, 2, {255, 220, 110, 255});
+            draw_text(renderer, "[1/A] REPAIR PLATING (+35 HP, +1 ARMOR) - 15 CASINGS", 160, 225, 2, {130, 255, 170, 255});
+            draw_text(renderer, "[2/X] SOUL RESONATOR (+2 BLANKS) - 12 CASINGS", 160, 285, 2, {130, 220, 255, 255});
+            draw_text(renderer, "[3/B] CLAIM PATRON BOON & DESCEND (FREE)", 160, 345, 2, {255, 210, 120, 255});
         } else if (world.phase == chamberborn::RunPhase::Victory) {
-            draw_text(renderer, "VICTORY! GRAND CALIBER DEFEATED! (PRESS A/ENTER)", 160, 290, 2, {120, 255, 160, 255});
+            draw_text(renderer, "VICTORY! CLOCKWORK VAULT CLEARED! (ENTER/A:RETRY TAB/Y:HUB)", 110, 290, 2, {120, 255, 160, 255});
         } else if (world.phase == chamberborn::RunPhase::GameOver) {
-            draw_text(renderer, "SLAIN IN THE ARMORY (PRESS A/ENTER TO RETRY)", 170, 290, 2, {255, 100, 100, 255});
+            draw_text(renderer, "SLAIN IN THE ARMORY (ENTER/A:RETRY  TAB/Y:HUB)", 150, 290, 2, {255, 100, 100, 255});
         }
 
         SDL_RenderPresent(renderer);
