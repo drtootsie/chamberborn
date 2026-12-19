@@ -20,6 +20,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -208,7 +210,33 @@ int main(int, char**) {
         }
     }
 
+    std::string save_path;
+    if (char* pref = SDL_GetPrefPath("drtootsie", "chamberborn")) {
+        save_path = std::string(pref) + "chamberborn_save.txt";
+        SDL_free(pref);
+    }
+    chamberborn::MetaSaveData meta_save{};
+    if (!save_path.empty()) {
+        std::ifstream ifs(save_path);
+        if (ifs) {
+            std::string content((std::istreambuf_iterator<char>(ifs)),
+                                std::istreambuf_iterator<char>());
+            chamberborn::deserialize_save(content, meta_save);
+        }
+    }
+    auto flush_save = [&]() {
+        if (save_path.empty()) return;
+        std::ofstream ofs(save_path, std::ios::trunc);
+        if (ofs) ofs << chamberborn::serialize_save(meta_save);
+    };
+
+    int selected_primary = 0;
+    int selected_secondary = 2; // TheBeeHive
     chamberborn::GameWorld world;
+    world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                static_cast<chamberborn::WeaponId>(selected_secondary),
+                meta_save.heat_level);
+    bool run_recorded = false;
     bool running = true;
     uint32_t prev_ticks = SDL_GetTicks();
     bool prev_dodge = false;
@@ -237,9 +265,18 @@ int main(int, char**) {
                     if (ev.key.keysym.sym == SDLK_3) world.choose_draft_boon(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory ||
                            world.phase == chamberborn::RunPhase::GameOver) {
+                    if (ev.key.keysym.sym == SDLK_TAB) {
+                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.key.keysym.sym == SDLK_h) {
+                        meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
                     if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
-                        world.reset(chamberborn::WeaponId::RevolverOfAsh,
-                                    chamberborn::WeaponId::TheBeeHive);
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
                     }
                 }
             }
@@ -250,10 +287,19 @@ int main(int, char**) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) world.choose_draft_boon(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory ||
                            world.phase == chamberborn::RunPhase::GameOver) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
+                        selected_secondary = (selected_secondary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                        meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
                         ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
-                        world.reset(chamberborn::WeaponId::RevolverOfAsh,
-                                    chamberborn::WeaponId::TheBeeHive);
+                        run_recorded = false;
+                        world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                    static_cast<chamberborn::WeaponId>(selected_secondary),
+                                    meta_save.heat_level);
                     }
                 }
             }
@@ -317,6 +363,16 @@ int main(int, char**) {
         prev_interact = interact_now;
 
         world.step(dt, input);
+        if (!run_recorded && (world.phase == chamberborn::RunPhase::Victory ||
+                              world.phase == chamberborn::RunPhase::GameOver)) {
+            run_recorded = true;
+            meta_save.total_runs++;
+            meta_save.total_kills += world.kills;
+            meta_save.brass_casings += world.casings_earned;
+            meta_save.best_room = std::max(meta_save.best_room, world.room_index);
+            if (world.phase == chamberborn::RunPhase::Victory) meta_save.victories++;
+            flush_save();
+        }
 
         // Trigger Procedural SFX
         if (world.events.sfx_shoot) audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
@@ -325,6 +381,7 @@ int main(int, char**) {
         if (world.events.sfx_blank) audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
         if (world.events.sfx_table_flip) audio.play_tone(160.0f, 80.0f, 0.09f, 0.18f, true);
         if (world.events.sfx_hurt) audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
+        if (world.events.sfx_urn_break) audio.play_tone(420.0f, 210.0f, 0.07f, 0.15f, true);
 
         int shake_x = 0;
         int shake_y = 0;
@@ -355,20 +412,25 @@ int main(int, char**) {
                       spec.name, w.ammo, spec.mag_size, w.reloading ? " RELOAD!" : "");
         draw_text(renderer, buf, 16, 38, 2, {180, 230, 255, 255});
 
-        std::snprintf(buf, sizeof(buf), "CHAMBER %d/%d  KILLS:%d",
-                      world.room_index, world.total_rooms, world.kills);
-        draw_text(renderer, buf, 610, 14, 2, {220, 190, 120, 255});
+        std::snprintf(buf, sizeof(buf), "%s %d/%d  H:%d  CASINGS:%d",
+                      (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry) ? "FOUNDRY" : "CATACOMB",
+                      world.room_index, world.total_rooms, world.heat_level,
+                      meta_save.brass_casings + world.casings_earned);
+        draw_text(renderer, buf, 520, 14, 2, {220, 190, 120, 255});
 
-        if (world.has_duo_acid_rain() || world.has_duo_molten_mirror() || world.has_duo_overclocked()) {
-            draw_text(renderer, "DUO SYNERGY ACTIVE!", 610, 38, 2, {120, 255, 190, 255});
+        if (world.has_duo_acid_rain() || world.has_duo_molten_mirror() ||
+            world.has_duo_overclocked() || world.has_duo_volt_venom() ||
+            world.has_duo_chrono_forge() || world.has_duo_iron_tempest()) {
+            draw_text(renderer, "DUO SYNERGY ACTIVE!", 520, 38, 2, {120, 255, 190, 255});
         } else {
-            draw_text(renderer, "F/A:FLIP TABLE  RB:BASH", 610, 38, 2, {160, 155, 180, 255});
+            draw_text(renderer, "F/A:FLIP TABLE  RB:BASH", 520, 38, 2, {160, 155, 180, 255});
         }
 
         // Arena
         const int y_off = 64 + shake_y;
         const int x_off = shake_x;
-        SDL_SetRenderDrawColor(renderer, 34, 30, 42, 255);
+        bool foundry = (world.current_biome() == chamberborn::BiomeId::GunpowderFoundry);
+        SDL_SetRenderDrawColor(renderer, foundry ? 46 : 34, foundry ? 26 : 30, foundry ? 24 : 42, 255);
         SDL_Rect arena_rect{
             x_off + static_cast<int>(chamberborn::kWallMargin),
             y_off + static_cast<int>(chamberborn::kWallMargin),
@@ -376,8 +438,19 @@ int main(int, char**) {
             static_cast<int>(chamberborn::kArenaHeight - 2.0f * chamberborn::kWallMargin)};
         SDL_RenderFillRect(renderer, &arena_rect);
 
-        SDL_SetRenderDrawColor(renderer, 165, 125, 65, 255);
+        SDL_SetRenderDrawColor(renderer, foundry ? 225 : 165, foundry ? 95 : 125, foundry ? 45 : 65, 255);
         SDL_RenderDrawRect(renderer, &arena_rect);
+
+        // Destructible Brass Urns
+        for (const auto& u : world.urns) {
+            if (!u.active) continue;
+            SDL_SetRenderDrawColor(renderer, 195, 150, 60, 255);
+            draw_circle(renderer, x_off + static_cast<int>(u.x), y_off + static_cast<int>(u.y),
+                        static_cast<int>(u.radius));
+            SDL_SetRenderDrawColor(renderer, 250, 215, 120, 255);
+            draw_ring(renderer, x_off + static_cast<int>(u.x), y_off + static_cast<int>(u.y),
+                      static_cast<int>(u.radius));
+        }
 
         // Cover Tables
         for (const auto& t : world.tables) {
@@ -431,6 +504,9 @@ int main(int, char**) {
             if (e.kind == chamberborn::EnemyKind::BouncerCog) ec = {180, 160, 70, 255};
             if (e.kind == chamberborn::EnemyKind::SniperLantern) ec = {200, 60, 190, 255};
             if (e.kind == chamberborn::EnemyKind::GrandCaliberBoss) ec = {240, 190, 60, 255};
+            if (e.kind == chamberborn::EnemyKind::CrucibleBrute) ec = {195, 85, 40, 255};
+            if (e.kind == chamberborn::EnemyKind::FuseImp) ec = {255, 200, 65, 255};
+            if (e.kind == chamberborn::EnemyKind::FurnaceWardenBoss) ec = {255, 95, 35, 255};
             if (e.stasis_timer > 0.0f) ec = {120, 210, 255, 255};
             else if (e.poison_timer > 0.0f) ec = {110, 220, 90, 255};
             else if (e.burn_timer > 0.0f) ec = {255, 130, 45, 255};

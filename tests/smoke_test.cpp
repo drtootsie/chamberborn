@@ -126,15 +126,97 @@ int main() {
         REQUIRE(world.tables[0].hp < hp_before);
     }
 
-    // 6. Duo Synergy detection (Keraunos + Miasma = Acid Rain)
+    // 6. Duo Synergy detection (all 6 Duos)
     {
         GameWorld world;
         world.grant_boon(PatronId::Keraunos, BoonSlot::ActiveReload);
         world.grant_boon(PatronId::Miasma, BoonSlot::GunBash);
         REQUIRE(world.has_duo_acid_rain());
         REQUIRE(!world.has_duo_molten_mirror());
+
+        world.grant_boon(PatronId::Pyre, BoonSlot::DodgeRoll);
+        REQUIRE(world.has_duo_iron_tempest());
+
+        world.grant_boon(PatronId::Kronik, BoonSlot::SoulBlank);
+        REQUIRE(world.has_duo_chrono_forge());
+        REQUIRE(world.has_duo_overclocked());
     }
 
-    std::printf("chamberborn_smoke: all 6 deterministic tests passed.\n");
+    // 7. New Sidearms (RicochetSaw bounces, AnvilCannon AoE, MirrorLock twin-shot)
+    {
+        GameWorld world;
+        world.reset(WeaponId::RicochetSaw, WeaponId::AnvilCannon, 0);
+        PlayerInput fire{};
+        fire.fire_held = true;
+        fire.aim_x = 1.0f;
+        fire.aim_y = 0.0f;
+        world.step(0.016f, fire);
+        bool found_saw = false;
+        for (const auto& b : world.bullets) {
+            if (b.active && b.from_player && b.bounces_left == 4) found_saw = true;
+        }
+        REQUIRE(found_saw);
+
+        PlayerInput swap{};
+        swap.swap_pressed = true;
+        world.step(0.016f, swap);
+        world.step(0.016f, fire);
+        bool found_anvil = false;
+        for (const auto& b : world.bullets) {
+            if (b.active && b.from_player && b.explosive) found_anvil = true;
+        }
+        REQUIRE(found_anvil);
+    }
+
+    // 8. Destructible Brass Urns grant casings
+    {
+        GameWorld world;
+        REQUIRE(world.urns[0].active);
+        world.player.x = world.urns[0].x - 24.0f;
+        world.player.y = world.urns[0].y;
+        PlayerInput bash{};
+        bash.aim_x = 1.0f;
+        bash.aim_y = 0.0f;
+        bash.bash_or_reload_pressed = true;
+        world.step(0.016f, bash);
+        REQUIRE(!world.urns[0].active);
+        REQUIRE(world.urns_broken >= 1);
+        REQUIRE(world.casings_earned >= 3);
+    }
+
+    // 9. Biome 2 Gunpowder Foundry, Boss 2, and Heat scaling
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::MirrorLock, 2);
+        REQUIRE(world.current_biome() == BiomeId::BrassCatacombs);
+        world.jump_to_room(10);
+        REQUIRE(world.current_biome() == BiomeId::GunpowderFoundry);
+        REQUIRE(world.active_enemy_count() == 1);
+        REQUIRE(world.enemies[0].kind == EnemyKind::FurnaceWardenBoss);
+        REQUIRE(world.enemies[0].max_hp > 920.0f); // Heat 2 (+24%)
+    }
+
+    // 10. MetaSaveData serialize/deserialize round-trip
+    {
+        MetaSaveData s;
+        s.brass_casings = 145;
+        s.heat_level = 3;
+        s.best_room = 10;
+        s.total_kills = 88;
+        s.total_runs = 7;
+        s.victories = 2;
+        std::string txt = serialize_save(s);
+
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(txt, loaded));
+        REQUIRE(loaded.brass_casings == 145);
+        REQUIRE(loaded.heat_level == 3);
+        REQUIRE(loaded.best_room == 10);
+        REQUIRE(loaded.total_kills == 88);
+        REQUIRE(loaded.total_runs == 7);
+        REQUIRE(loaded.victories == 2);
+    }
+
+    std::printf("chamberborn_smoke: all 10 deterministic tests passed.\n");
     return 0;
 }

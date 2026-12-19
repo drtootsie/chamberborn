@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <sstream>
+#include <string>
 
 namespace chamberborn {
 
@@ -16,6 +18,9 @@ enum class WeaponId : uint8_t {
     RevolverOfAsh = 0,
     ScatterPike,
     TheBeeHive,
+    RicochetSaw,
+    AnvilCannon,
+    MirrorLock,
     Count
 };
 
@@ -68,12 +73,18 @@ struct WeaponSpec {
     int pellets;
     float spread_rad;
     bool homing;
+    int bounces;
+    bool explosive;
+    float bullet_radius;
 };
 
 constexpr WeaponSpec kWeapons[] = {
-    {WeaponId::RevolverOfAsh, "REVOLVER OF ASH", 6, 0.24f, 1.05f, 560.0f, 22.0f, 1, 0.03f, false},
-    {WeaponId::ScatterPike, "SCATTER-PIKE", 4, 0.55f, 1.25f, 480.0f, 11.0f, 7, 0.36f, false},
-    {WeaponId::TheBeeHive, "THE BEE-HIVE", 8, 0.22f, 1.15f, 340.0f, 14.0f, 1, 0.14f, true},
+    {WeaponId::RevolverOfAsh, "REVOLVER OF ASH", 6, 0.24f, 1.05f, 560.0f, 22.0f, 1, 0.03f, false, 0, false, 5.0f},
+    {WeaponId::ScatterPike, "SCATTER-PIKE", 4, 0.55f, 1.25f, 480.0f, 11.0f, 7, 0.36f, false, 0, false, 4.5f},
+    {WeaponId::TheBeeHive, "THE BEE-HIVE", 8, 0.22f, 1.15f, 340.0f, 14.0f, 1, 0.14f, true, 1, false, 5.0f},
+    {WeaponId::RicochetSaw, "RICOCHET SAW", 5, 0.30f, 1.15f, 440.0f, 26.0f, 1, 0.04f, false, 4, false, 7.0f},
+    {WeaponId::AnvilCannon, "ANVIL CANNON", 2, 0.72f, 1.40f, 360.0f, 58.0f, 1, 0.02f, false, 0, true, 9.0f},
+    {WeaponId::MirrorLock, "MIRROR-LOCK", 8, 0.16f, 1.05f, 640.0f, 15.0f, 2, 0.06f, false, 1, false, 4.5f},
 };
 
 inline const WeaponSpec& get_weapon_spec(WeaponId id) {
@@ -101,6 +112,7 @@ struct Bullet {
     bool homing = false;
     bool reflected = false;
     bool burning = false;
+    bool explosive = false;
     float x = 0.0f;
     float y = 0.0f;
     float vx = 0.0f;
@@ -111,12 +123,20 @@ struct Bullet {
     int bounces_left = 0;
 };
 
+enum class BiomeId : uint8_t {
+    BrassCatacombs = 0,
+    GunpowderFoundry
+};
+
 enum class EnemyKind : uint8_t {
     ShellKin = 0,
     ShotgunDeacon,
     BouncerCog,
     SniperLantern,
-    GrandCaliberBoss
+    GrandCaliberBoss,
+    CrucibleBrute,
+    FuseImp,
+    FurnaceWardenBoss
 };
 
 struct Enemy {
@@ -153,6 +173,64 @@ struct CoverTable {
     float half_h = 14.0f;
     float hp = 75.0f;
 };
+
+struct BrassUrn {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 12.0f;
+};
+
+struct MetaSaveData {
+    int version = 1;
+    int brass_casings = 0;
+    int heat_level = 0;
+    int best_room = 0;
+    int total_kills = 0;
+    int total_runs = 0;
+    int victories = 0;
+    uint32_t unlocked_weapons_mask = 0x3Fu; // All 6 weapons unlocked by default for immediate play; casings upgrade Heat/stats
+};
+
+inline std::string serialize_save(const MetaSaveData& data) {
+    std::ostringstream out;
+    out << "version=" << data.version << "\n"
+        << "brass_casings=" << data.brass_casings << "\n"
+        << "heat_level=" << data.heat_level << "\n"
+        << "best_room=" << data.best_room << "\n"
+        << "total_kills=" << data.total_kills << "\n"
+        << "total_runs=" << data.total_runs << "\n"
+        << "victories=" << data.victories << "\n"
+        << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n";
+    return out.str();
+}
+
+inline bool deserialize_save(const std::string& text, MetaSaveData& out) {
+    if (text.empty()) return false;
+    std::istringstream in(text);
+    std::string line;
+    bool any = false;
+    while (std::getline(in, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        try {
+            int iv = std::stoi(val);
+            if (key == "version") { out.version = iv; any = true; }
+            else if (key == "brass_casings") { out.brass_casings = std::max(0, iv); any = true; }
+            else if (key == "heat_level") { out.heat_level = std::clamp(iv, 0, 5); any = true; }
+            else if (key == "best_room") { out.best_room = std::max(0, iv); any = true; }
+            else if (key == "total_kills") { out.total_kills = std::max(0, iv); any = true; }
+            else if (key == "total_runs") { out.total_runs = std::max(0, iv); any = true; }
+            else if (key == "victories") { out.victories = std::max(0, iv); any = true; }
+            else if (key == "unlocked_weapons_mask") { out.unlocked_weapons_mask = static_cast<uint32_t>(std::max(1, iv)); any = true; }
+        } catch (...) {
+            continue;
+        }
+    }
+    return any;
+}
 
 struct PlayerInput {
     float move_x = 0.0f;
@@ -224,6 +302,7 @@ struct FrameEvents {
     bool sfx_blank = false;
     bool sfx_table_flip = false;
     bool sfx_hurt = false;
+    bool sfx_urn_break = false;
 };
 
 class GameWorld {
@@ -232,17 +311,22 @@ public:
     static constexpr size_t kMaxEnemies = 32;
     static constexpr size_t kMaxHazards = 24;
     static constexpr size_t kMaxTables = 6;
+    static constexpr size_t kMaxUrns = 8;
 
     Player player{};
     std::array<Bullet, kMaxBullets> bullets{};
     std::array<Enemy, kMaxEnemies> enemies{};
     std::array<HazardPool, kMaxHazards> hazards{};
     std::array<CoverTable, kMaxTables> tables{};
+    std::array<BrassUrn, kMaxUrns> urns{};
 
     RunPhase phase = RunPhase::Combat;
     int room_index = 1;
-    int total_rooms = 5;
+    int total_rooms = 10;
+    int heat_level = 0;
     int kills = 0;
+    int urns_broken = 0;
+    int casings_earned = 0;
     int reflected_count = 0;
     int active_reloads = 0;
     int lightning_arcs = 0;
@@ -257,7 +341,7 @@ public:
 
     GameWorld() { reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive); }
 
-    void reset(WeaponId primary, WeaponId secondary) {
+    void reset(WeaponId primary, WeaponId secondary, int heat = 0) {
         player = Player{};
         player.slots[0].id = primary;
         player.slots[0].ammo = get_weapon_spec(primary).mag_size;
@@ -268,10 +352,14 @@ public:
         for (auto& e : enemies) e.active = false;
         for (auto& h : hazards) h.active = false;
         for (auto& t : tables) t.active = false;
+        for (auto& u : urns) u.active = false;
 
         phase = RunPhase::Combat;
         room_index = 1;
+        heat_level = std::clamp(heat, 0, 5);
         kills = 0;
+        urns_broken = 0;
+        casings_earned = 0;
         reflected_count = 0;
         active_reloads = 0;
         lightning_arcs = 0;
@@ -281,6 +369,10 @@ public:
         shake_intensity = 0.0f;
         events = FrameEvents{};
         spawn_room(room_index);
+    }
+
+    BiomeId current_biome() const {
+        return (room_index <= 5) ? BiomeId::BrassCatacombs : BiomeId::GunpowderFoundry;
     }
 
     WeaponState& current_weapon() { return player.slots[player.active_slot]; }
@@ -306,6 +398,15 @@ public:
     bool has_duo_overclocked() const {
         return has_patron(PatronId::Kronik) && has_patron(PatronId::Keraunos);
     }
+    bool has_duo_volt_venom() const {
+        return has_patron(PatronId::Miasma) && has_patron(PatronId::Aegis9);
+    }
+    bool has_duo_chrono_forge() const {
+        return has_patron(PatronId::Kronik) && has_patron(PatronId::Pyre);
+    }
+    bool has_duo_iron_tempest() const {
+        return has_patron(PatronId::Keraunos) && has_patron(PatronId::Pyre);
+    }
 
     void grant_boon(PatronId patron, BoonSlot slot) {
         player.boons[static_cast<size_t>(slot)] = patron;
@@ -316,6 +417,12 @@ public:
         const auto& choice = draft_choices[static_cast<size_t>(idx)];
         grant_boon(choice.patron, choice.slot);
         room_index++;
+        phase = RunPhase::Combat;
+        spawn_room(room_index);
+    }
+
+    void jump_to_room(int room) {
+        room_index = std::clamp(room, 1, total_rooms);
         phase = RunPhase::Combat;
         spawn_room(room_index);
     }
@@ -368,7 +475,7 @@ private:
 
     void spawn_bullet(bool from_player, float x, float y, float vx, float vy,
                       float radius, float damage, bool homing = false,
-                      bool burning = false, int bounces = 0) {
+                      bool burning = false, int bounces = 0, bool explosive = false) {
         for (auto& b : bullets) {
             if (!b.active) {
                 b.active = true;
@@ -376,6 +483,7 @@ private:
                 b.homing = homing;
                 b.reflected = false;
                 b.burning = burning;
+                b.explosive = explosive;
                 b.x = x;
                 b.y = y;
                 b.vx = vx;
@@ -385,6 +493,33 @@ private:
                 b.life = 3.0f;
                 b.bounces_left = bounces;
                 return;
+            }
+        }
+    }
+
+    void spawn_urn(float x, float y) {
+        for (auto& u : urns) {
+            if (!u.active) {
+                u.active = true;
+                u.x = x;
+                u.y = y;
+                return;
+            }
+        }
+    }
+
+    void break_urn(BrassUrn& u) {
+        if (!u.active) return;
+        u.active = false;
+        urns_broken++;
+        casings_earned += 3 + heat_level;
+        events.sfx_urn_break = true;
+        if (urns_broken % 3 == 0) {
+            if (player.hp < player.max_hp) {
+                player.hp = std::min(player.max_hp, player.hp + 8);
+            } else {
+                auto& w = current_weapon();
+                w.ammo = std::min(get_weapon_spec(w.id).mag_size, w.ammo + 1);
             }
         }
     }
@@ -444,7 +579,23 @@ private:
                         e.max_hp = 720.0f;
                         e.fire_timer = 0.8f;
                         break;
+                    case EnemyKind::CrucibleBrute:
+                        e.radius = 22.0f;
+                        e.max_hp = 120.0f;
+                        e.fire_timer = rand_range(1.2f, 1.8f);
+                        break;
+                    case EnemyKind::FuseImp:
+                        e.radius = 13.0f;
+                        e.max_hp = 38.0f;
+                        e.fire_timer = 1.4f;
+                        break;
+                    case EnemyKind::FurnaceWardenBoss:
+                        e.radius = 36.0f;
+                        e.max_hp = 920.0f;
+                        e.fire_timer = 0.75f;
+                        break;
                 }
+                e.max_hp *= (1.0f + 0.12f * static_cast<float>(heat_level));
                 e.hp = e.max_hp;
                 return;
             }
@@ -456,13 +607,14 @@ private:
         for (auto& e : enemies) e.active = false;
         for (auto& h : hazards) h.active = false;
         for (auto& t : tables) t.active = false;
+        for (auto& u : urns) u.active = false;
 
         player.x = kArenaWidth * 0.5f;
         player.y = kArenaHeight * 0.78f;
         player.blanks = std::min(3, player.blanks + 1);
 
         // Spawn Cover Tables (Gungeon style)
-        int table_count = (room >= total_rooms) ? 2 : 3;
+        int table_count = (room == 5 || room >= total_rooms) ? 2 : 3;
         for (int i = 0; i < table_count; ++i) {
             tables[i].active = true;
             tables[i].state = TableState::Unflipped;
@@ -471,20 +623,39 @@ private:
             tables[i].y = kArenaHeight * 0.58f;
         }
 
-        if (room >= total_rooms) {
+        // Spawn Destructible Brass Urns in corners/sides
+        spawn_urn(kWallMargin + 50.0f, kWallMargin + 50.0f);
+        spawn_urn(kArenaWidth - kWallMargin - 50.0f, kWallMargin + 50.0f);
+        spawn_urn(kWallMargin + 50.0f, kArenaHeight - kWallMargin - 50.0f);
+        spawn_urn(kArenaWidth - kWallMargin - 50.0f, kArenaHeight - kWallMargin - 50.0f);
+
+        if (room == 5) {
             spawn_enemy(EnemyKind::GrandCaliberBoss, kArenaWidth * 0.5f, kArenaHeight * 0.28f);
             return;
         }
+        if (room >= total_rooms) {
+            spawn_enemy(EnemyKind::FurnaceWardenBoss, kArenaWidth * 0.5f, kArenaHeight * 0.26f);
+            return;
+        }
 
-        int count = 3 + room;
+        bool foundry = (room >= 6);
+        int count = foundry ? (4 + (room - 5)) : (3 + room);
         for (int i = 0; i < count; ++i) {
             float x = rand_range(kWallMargin + 60.0f, kArenaWidth - kWallMargin - 60.0f);
             float y = rand_range(kWallMargin + 40.0f, kArenaHeight * 0.42f);
             EnemyKind kind = EnemyKind::ShellKin;
-            int roll = (i + room) % 4;
-            if (roll == 1) kind = EnemyKind::ShotgunDeacon;
-            else if (roll == 2) kind = EnemyKind::BouncerCog;
-            else if (roll == 3 && room >= 2) kind = EnemyKind::SniperLantern;
+            if (foundry) {
+                int roll = (i + room) % 4;
+                if (roll == 0) kind = EnemyKind::CrucibleBrute;
+                else if (roll == 1) kind = EnemyKind::FuseImp;
+                else if (roll == 2) kind = EnemyKind::SniperLantern;
+                else kind = EnemyKind::BouncerCog;
+            } else {
+                int roll = (i + room) % 4;
+                if (roll == 1) kind = EnemyKind::ShotgunDeacon;
+                else if (roll == 2) kind = EnemyKind::BouncerCog;
+                else if (roll == 3 && room >= 2) kind = EnemyKind::SniperLantern;
+            }
             spawn_enemy(kind, x, y);
         }
     }
@@ -499,6 +670,9 @@ private:
                 float final_dmg = dmg;
                 if (has_duo_acid_rain() && e.poison_timer > 0.0f) {
                     final_dmg *= 1.6f; // Acid Rain Duo bonus
+                }
+                if (has_duo_iron_tempest()) {
+                    e.burn_timer = 2.0f;
                 }
                 damage_enemy(e, final_dmg);
                 lightning_arcs++;
@@ -689,14 +863,23 @@ private:
                     add_shake(0.08f, 3.0f);
                 }
             }
+            float bash_r = has_duo_volt_venom() ? 60.0f : 36.0f;
             for (auto& e : enemies) {
                 if (!e.active) continue;
                 float dx = e.x - bash_cx;
                 float dy = e.y - bash_cy;
-                if (dx * dx + dy * dy <= (e.radius + 36.0f) * (e.radius + 36.0f)) {
+                if (dx * dx + dy * dy <= (e.radius + bash_r) * (e.radius + bash_r)) {
                     damage_enemy(e, 24.0f);
                     if (has_boon(BoonSlot::GunBash, PatronId::Miasma)) e.poison_timer = 4.0f;
                     if (has_boon(BoonSlot::GunBash, PatronId::Kronik)) e.stasis_timer = 2.5f;
+                }
+            }
+            for (auto& u : urns) {
+                if (!u.active) continue;
+                float dx = u.x - bash_cx;
+                float dy = u.y - bash_cy;
+                if (dx * dx + dy * dy <= (u.radius + 36.0f) * (u.radius + 36.0f)) {
+                    break_urn(u);
                 }
             }
         }
@@ -732,7 +915,8 @@ private:
                                  player.y + std::sin(ang) * 18.0f,
                                  std::cos(ang) * spec.projectile_speed,
                                  std::sin(ang) * spec.projectile_speed,
-                                 5.0f, dmg, spec.homing, ignite, spec.homing ? 1 : 0);
+                                 spec.bullet_radius, dmg, spec.homing, ignite,
+                                 spec.bounces, spec.explosive);
                 }
 
                 if (w.ammo == 0) {
@@ -765,6 +949,15 @@ private:
         if (e.hp <= 0.0f) {
             e.active = false;
             kills++;
+            casings_earned += 2 + heat_level;
+            if (e.kind == EnemyKind::FuseImp) {
+                for (int i = 0; i < 6; ++i) {
+                    float a = (2.0f * kPi * static_cast<float>(i)) / 6.0f;
+                    spawn_bullet(false, e.x, e.y, std::cos(a) * 195.0f, std::sin(a) * 195.0f, 5.5f, 12.0f);
+                }
+            } else if (e.kind == EnemyKind::CrucibleBrute) {
+                spawn_hazard(e.x, e.y);
+            }
         }
     }
 
@@ -774,7 +967,8 @@ private:
 
             if (e.burn_timer > 0.0f) {
                 e.burn_timer = std::max(0.0f, e.burn_timer - dt);
-                damage_enemy(e, 14.0f * dt);
+                float burn_dps = (e.stasis_timer > 0.0f && has_duo_chrono_forge()) ? 28.0f : 14.0f;
+                damage_enemy(e, burn_dps * dt);
                 if (!e.active) continue;
             }
             if (e.poison_timer > 0.0f) {
@@ -802,9 +996,13 @@ private:
                 if (e.y < kWallMargin + e.radius || e.y > kArenaHeight - kWallMargin - e.radius) e.vy = -e.vy;
                 e.x = std::clamp(e.x, kWallMargin + e.radius, kArenaWidth - kWallMargin - e.radius);
                 e.y = std::clamp(e.y, kWallMargin + e.radius, kArenaHeight - kWallMargin - e.radius);
-            } else if (e.kind != EnemyKind::GrandCaliberBoss) {
-                float speed = (e.kind == EnemyKind::ShotgunDeacon) ? 55.0f : 78.0f;
-                if (dist > 160.0f) {
+            } else if (e.kind != EnemyKind::GrandCaliberBoss && e.kind != EnemyKind::FurnaceWardenBoss) {
+                float speed = 78.0f;
+                if (e.kind == EnemyKind::ShotgunDeacon) speed = 55.0f;
+                else if (e.kind == EnemyKind::CrucibleBrute) speed = 46.0f;
+                else if (e.kind == EnemyKind::FuseImp) speed = 152.0f;
+                float stop_dist = (e.kind == EnemyKind::FuseImp) ? 45.0f : 160.0f;
+                if (dist > stop_dist) {
                     e.x += (dx / dist) * speed * dt;
                     e.y += (dy / dist) * speed * dt;
                 }
@@ -853,6 +1051,34 @@ private:
                                       (2.0f * kPi * static_cast<float>(i) / static_cast<float>(spokes));
                             spawn_bullet(false, e.x, e.y, std::cos(a) * 205.0f,
                                          std::sin(a) * 205.0f, 6.5f, 15.0f);
+                        }
+                        break;
+                    }
+                    case EnemyKind::CrucibleBrute:
+                        e.fire_timer = 1.95f;
+                        for (int i = -2; i <= 2; ++i) {
+                            float a = ang_to_player + static_cast<float>(i) * 0.22f;
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 180.0f,
+                                         std::sin(a) * 180.0f, 7.0f, 14.0f);
+                        }
+                        break;
+                    case EnemyKind::FuseImp:
+                        e.fire_timer = 1.35f;
+                        spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 235.0f,
+                                     std::sin(ang_to_player) * 235.0f, 5.5f, 11.0f);
+                        break;
+                    case EnemyKind::FurnaceWardenBoss: {
+                        e.fire_timer = e.phase2 ? 0.48f : 0.72f;
+                        int spokes = e.phase2 ? 14 : 10;
+                        for (int i = 0; i < spokes; ++i) {
+                            float a = -e.special_timer * 2.1f +
+                                      (2.0f * kPi * static_cast<float>(i) / static_cast<float>(spokes));
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 225.0f,
+                                         std::sin(a) * 225.0f, 7.0f, 16.0f);
+                        }
+                        if (e.phase2) {
+                            spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 320.0f,
+                                         std::sin(ang_to_player) * 320.0f, 8.0f, 18.0f);
                         }
                         break;
                     }
@@ -910,6 +1136,22 @@ private:
                 }
             }
 
+            // Check Brass Urns
+            bool hit_urn = false;
+            for (auto& u : urns) {
+                if (!u.active) continue;
+                float dx = u.x - b.x;
+                float dy = u.y - b.y;
+                float r = u.radius + b.radius;
+                if (dx * dx + dy * dy <= r * r) {
+                    break_urn(u);
+                    b.active = false;
+                    hit_urn = true;
+                    break;
+                }
+            }
+            if (hit_urn) continue;
+
             if (!b.from_player) {
                 // Flipped Cover Tables block enemy bullets!
                 bool blocked_by_table = false;
@@ -944,7 +1186,22 @@ private:
                     float r = e.radius + b.radius;
                     if (dx * dx + dy * dy <= r * r) {
                         if (b.burning) e.burn_timer = 2.5f;
-                        damage_enemy(e, b.damage);
+                        float final_dmg = b.damage;
+                        if (b.reflected && has_duo_volt_venom() && e.poison_timer > 0.0f) {
+                            final_dmg *= 1.35f;
+                        }
+                        damage_enemy(e, final_dmg);
+                        if (b.explosive) {
+                            add_shake(0.12f, 4.5f);
+                            for (auto& aoe : enemies) {
+                                if (!aoe.active || &aoe == &e) continue;
+                                float adx = aoe.x - b.x;
+                                float ady = aoe.y - b.y;
+                                if (adx * adx + ady * ady <= 58.0f * 58.0f) {
+                                    damage_enemy(aoe, final_dmg * 0.5f);
+                                }
+                            }
+                        }
                         b.active = false;
                         break;
                     }
