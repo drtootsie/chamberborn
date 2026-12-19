@@ -20,6 +20,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 namespace {
 
@@ -109,10 +110,72 @@ void draw_circle(SDL_Renderer* r, int cx, int cy, int radius) {
     }
 }
 
+void draw_ring(SDL_Renderer* r, int cx, int cy, int radius) {
+    constexpr int kSegs = 36;
+    for (int i = 0; i < kSegs; ++i) {
+        float a0 = (2.0f * chamberborn::kPi * static_cast<float>(i)) / kSegs;
+        float a1 = (2.0f * chamberborn::kPi * static_cast<float>(i + 1)) / kSegs;
+        SDL_RenderDrawLine(r,
+                           cx + static_cast<int>(std::cos(a0) * radius),
+                           cy + static_cast<int>(std::sin(a0) * radius),
+                           cx + static_cast<int>(std::cos(a1) * radius),
+                           cy + static_cast<int>(std::sin(a1) * radius));
+    }
+}
+
+class ProceduralAudio {
+public:
+    SDL_AudioDeviceID dev = 0;
+    int sample_rate = 44100;
+
+    void init() {
+        SDL_AudioSpec want{};
+        want.freq = sample_rate;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 1024;
+        dev = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
+        if (dev != 0) {
+            SDL_PauseAudioDevice(dev, 0);
+        }
+    }
+
+    void shutdown() {
+        if (dev != 0) {
+            SDL_CloseAudioDevice(dev);
+            dev = 0;
+        }
+    }
+
+    void play_tone(float f_start, float f_end, float dur_s, float vol, bool noise = false) {
+        if (dev == 0) return;
+        int n = static_cast<int>(dur_s * static_cast<float>(sample_rate));
+        std::vector<int16_t> buf(static_cast<size_t>(n));
+        float phase = 0.0f;
+        uint32_t rng = 0x12345678u;
+        for (int i = 0; i < n; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(n);
+            float env = 1.0f - t;
+            float freq = f_start + (f_end - f_start) * t;
+            phase += 2.0f * chamberborn::kPi * freq / static_cast<float>(sample_rate);
+            float sig = std::sin(phase);
+            if (noise) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                float nz = (static_cast<float>(rng & 0xFFFFu) / 32768.0f) - 1.0f;
+                sig = sig * 0.45f + nz * 0.55f;
+            }
+            buf[static_cast<size_t>(i)] = static_cast<int16_t>(sig * env * vol * 32767.0f);
+        }
+        SDL_QueueAudio(dev, buf.data(), static_cast<uint32_t>(buf.size() * sizeof(int16_t)));
+    }
+};
+
 } // namespace
 
 int main(int, char**) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
@@ -134,6 +197,9 @@ int main(int, char**) {
                              static_cast<int>(chamberborn::kArenaWidth),
                              static_cast<int>(chamberborn::kArenaHeight) + 64);
 
+    ProceduralAudio audio;
+    audio.init();
+
     SDL_GameController* pad = nullptr;
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
         if (SDL_IsGameController(i)) {
@@ -149,6 +215,7 @@ int main(int, char**) {
     bool prev_bash = false;
     bool prev_blank = false;
     bool prev_swap = false;
+    bool prev_interact = false;
 
     while (running) {
         uint32_t now = SDL_GetTicks();
@@ -192,7 +259,6 @@ int main(int, char**) {
             }
         }
 
-        // Keyboard + Mouse fallback
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
         if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) input.move_x -= 1.0f;
         if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) input.move_x += 1.0f;
@@ -209,8 +275,8 @@ int main(int, char**) {
         bool bash_now = keys[SDL_SCANCODE_R] != 0 || (mbuttons & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0;
         bool blank_now = keys[SDL_SCANCODE_Q] != 0;
         bool swap_now = keys[SDL_SCANCODE_E] != 0;
+        bool interact_now = keys[SDL_SCANCODE_F] != 0;
 
-        // Gamepad-First (Zero L3/R3)
         if (pad) {
             auto norm_axis = [](int16_t v) -> float {
                 float f = static_cast<float>(v) / 32767.0f;
@@ -228,20 +294,14 @@ int main(int, char**) {
                 input.aim_x = rx;
                 input.aim_y = ry;
             }
-            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) {
-                input.fire_held = true;
-            }
-            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000) {
-                dodge_now = true;
-            }
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
-                bash_now = true;
-            }
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
-                blank_now = true;
-            }
-            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y)) {
-                swap_now = true;
+            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 8000) input.fire_held = true;
+            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 8000) dodge_now = true;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) bash_now = true;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) blank_now = true;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_Y)) swap_now = true;
+            if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) &&
+                world.phase == chamberborn::RunPhase::Combat) {
+                interact_now = true;
             }
         }
 
@@ -249,18 +309,37 @@ int main(int, char**) {
         input.bash_or_reload_pressed = bash_now && !prev_bash;
         input.blank_pressed = blank_now && !prev_blank;
         input.swap_pressed = swap_now && !prev_swap;
+        input.interact_pressed = interact_now && !prev_interact;
         prev_dodge = dodge_now;
         prev_bash = bash_now;
         prev_blank = blank_now;
         prev_swap = swap_now;
+        prev_interact = interact_now;
 
         world.step(dt, input);
 
-        // Render
+        // Trigger Procedural SFX
+        if (world.events.sfx_shoot) audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
+        if (world.events.sfx_reload_ok) audio.play_tone(660.0f, 1120.0f, 0.10f, 0.18f, false);
+        if (world.events.sfx_deflect) audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+        if (world.events.sfx_blank) audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
+        if (world.events.sfx_table_flip) audio.play_tone(160.0f, 80.0f, 0.09f, 0.18f, true);
+        if (world.events.sfx_hurt) audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
+
+        int shake_x = 0;
+        int shake_y = 0;
+        if (world.shake_timer > 0.0f) {
+            int amp = static_cast<int>(world.shake_intensity);
+            if (amp > 0) {
+                shake_x = static_cast<int>((now * 17u) % static_cast<uint32_t>(amp * 2 + 1)) - amp;
+                shake_y = static_cast<int>((now * 31u) % static_cast<uint32_t>(amp * 2 + 1)) - amp;
+            }
+        }
+
         SDL_SetRenderDrawColor(renderer, 18, 16, 24, 255);
         SDL_RenderClear(renderer);
 
-        // HUD Strip (top 64px)
+        // HUD Strip
         SDL_SetRenderDrawColor(renderer, 28, 24, 38, 255);
         SDL_Rect hud_bg{0, 0, static_cast<int>(chamberborn::kArenaWidth), 64};
         SDL_RenderFillRect(renderer, &hud_bg);
@@ -278,13 +357,20 @@ int main(int, char**) {
 
         std::snprintf(buf, sizeof(buf), "CHAMBER %d/%d  KILLS:%d",
                       world.room_index, world.total_rooms, world.kills);
-        draw_text(renderer, buf, 620, 14, 2, {220, 190, 120, 255});
+        draw_text(renderer, buf, 610, 14, 2, {220, 190, 120, 255});
 
-        // Arena floor + Brass walls
-        const int y_off = 64;
+        if (world.has_duo_acid_rain() || world.has_duo_molten_mirror() || world.has_duo_overclocked()) {
+            draw_text(renderer, "DUO SYNERGY ACTIVE!", 610, 38, 2, {120, 255, 190, 255});
+        } else {
+            draw_text(renderer, "F/A:FLIP TABLE  RB:BASH", 610, 38, 2, {160, 155, 180, 255});
+        }
+
+        // Arena
+        const int y_off = 64 + shake_y;
+        const int x_off = shake_x;
         SDL_SetRenderDrawColor(renderer, 34, 30, 42, 255);
         SDL_Rect arena_rect{
-            static_cast<int>(chamberborn::kWallMargin),
+            x_off + static_cast<int>(chamberborn::kWallMargin),
             y_off + static_cast<int>(chamberborn::kWallMargin),
             static_cast<int>(chamberborn::kArenaWidth - 2.0f * chamberborn::kWallMargin),
             static_cast<int>(chamberborn::kArenaHeight - 2.0f * chamberborn::kWallMargin)};
@@ -293,25 +379,76 @@ int main(int, char**) {
         SDL_SetRenderDrawColor(renderer, 165, 125, 65, 255);
         SDL_RenderDrawRect(renderer, &arena_rect);
 
+        // Cover Tables
+        for (const auto& t : world.tables) {
+            if (!t.active) continue;
+            SDL_Rect tr{
+                x_off + static_cast<int>(t.x - t.half_w),
+                y_off + static_cast<int>(t.y - t.half_h),
+                static_cast<int>(t.half_w * 2.0f),
+                static_cast<int>(t.half_h * 2.0f)};
+            if (t.state == chamberborn::TableState::Unflipped) {
+                SDL_SetRenderDrawColor(renderer, 110, 78, 48, 255);
+                SDL_RenderFillRect(renderer, &tr);
+                SDL_SetRenderDrawColor(renderer, 175, 135, 80, 255);
+                SDL_RenderDrawRect(renderer, &tr);
+            } else if (t.state == chamberborn::TableState::Flipped) {
+                SDL_SetRenderDrawColor(renderer, 160, 125, 70, 255);
+                SDL_RenderFillRect(renderer, &tr);
+                SDL_SetRenderDrawColor(renderer, 250, 220, 140, 255);
+                SDL_RenderDrawRect(renderer, &tr);
+            }
+        }
+
         // Hazards
         for (const auto& h : world.hazards) {
             if (!h.active) continue;
             SDL_SetRenderDrawColor(renderer, 230, 95, 30, 180);
-            draw_circle(renderer, static_cast<int>(h.x), y_off + static_cast<int>(h.y),
+            draw_circle(renderer, x_off + static_cast<int>(h.x), y_off + static_cast<int>(h.y),
                         static_cast<int>(h.radius));
         }
 
-        // Enemies
+        // Soul Blank shockwave ring
+        if (world.blank_flash_timer > 0.0f) {
+            float prog = 1.0f - (world.blank_flash_timer / 0.28f);
+            SDL_SetRenderDrawColor(renderer, 140, 240, 255, 255);
+            draw_ring(renderer, x_off + static_cast<int>(world.player.x),
+                      y_off + static_cast<int>(world.player.y),
+                      static_cast<int>(30.0f + prog * 360.0f));
+        }
+
+        // Enemies + Sniper Laser + HP Bars
         for (const auto& e : world.enemies) {
             if (!e.active) continue;
+            if (e.kind == chamberborn::EnemyKind::SniperLantern && e.fire_timer < 1.1f && e.stasis_timer <= 0.0f) {
+                SDL_SetRenderDrawColor(renderer, 255, 45, 75, 200);
+                SDL_RenderDrawLine(renderer,
+                                   x_off + static_cast<int>(e.x), y_off + static_cast<int>(e.y),
+                                   x_off + static_cast<int>(world.player.x), y_off + static_cast<int>(world.player.y));
+            }
             SDL_Color ec{210, 70, 70, 255};
             if (e.kind == chamberborn::EnemyKind::ShotgunDeacon) ec = {200, 120, 50, 255};
             if (e.kind == chamberborn::EnemyKind::BouncerCog) ec = {180, 160, 70, 255};
             if (e.kind == chamberborn::EnemyKind::SniperLantern) ec = {200, 60, 190, 255};
             if (e.kind == chamberborn::EnemyKind::GrandCaliberBoss) ec = {240, 190, 60, 255};
+            if (e.stasis_timer > 0.0f) ec = {120, 210, 255, 255};
+            else if (e.poison_timer > 0.0f) ec = {110, 220, 90, 255};
+            else if (e.burn_timer > 0.0f) ec = {255, 130, 45, 255};
+
             SDL_SetRenderDrawColor(renderer, ec.r, ec.g, ec.b, ec.a);
-            draw_circle(renderer, static_cast<int>(e.x), y_off + static_cast<int>(e.y),
+            draw_circle(renderer, x_off + static_cast<int>(e.x), y_off + static_cast<int>(e.y),
                         static_cast<int>(e.radius));
+
+            // HP bar
+            int bw = static_cast<int>(e.radius * 2.0f);
+            int bx = x_off + static_cast<int>(e.x - e.radius);
+            int by = y_off + static_cast<int>(e.y - e.radius - 8);
+            SDL_SetRenderDrawColor(renderer, 40, 20, 20, 255);
+            SDL_Rect bg{bx, by, bw, 4};
+            SDL_RenderFillRect(renderer, &bg);
+            SDL_SetRenderDrawColor(renderer, 230, 70, 70, 255);
+            SDL_Rect fg{bx, by, std::max(1, static_cast<int>(bw * (e.hp / e.max_hp))), 4};
+            SDL_RenderFillRect(renderer, &fg);
         }
 
         // Player
@@ -319,17 +456,45 @@ int main(int, char**) {
                            ? SDL_Color{120, 240, 255, 255}
                            : SDL_Color{90, 210, 150, 255};
         SDL_SetRenderDrawColor(renderer, pc.r, pc.g, pc.b, pc.a);
-        draw_circle(renderer, static_cast<int>(world.player.x),
+        draw_circle(renderer, x_off + static_cast<int>(world.player.x),
                     y_off + static_cast<int>(world.player.y),
                     static_cast<int>(world.player.radius));
+
+        // Gun-Bash Arc
+        if (world.player.bash_timer > 0.0f) {
+            SDL_SetRenderDrawColor(renderer, 140, 245, 255, 255);
+            int bcx = x_off + static_cast<int>(world.player.x + std::cos(world.player.aim_angle) * 28.0f);
+            int bcy = y_off + static_cast<int>(world.player.y + std::sin(world.player.aim_angle) * 28.0f);
+            draw_ring(renderer, bcx, bcy, 36);
+        }
+
+        // Active Reload Bar above player
+        if (w.reloading) {
+            float prog = std::clamp(1.0f - (w.reload_timer / spec.reload_time), 0.0f, 1.0f);
+            int bar_w = 48;
+            int bar_x = x_off + static_cast<int>(world.player.x) - bar_w / 2;
+            int bar_y = y_off + static_cast<int>(world.player.y) - 28;
+            SDL_SetRenderDrawColor(renderer, 30, 30, 40, 255);
+            SDL_Rect rbg{bar_x, bar_y, bar_w, 6};
+            SDL_RenderFillRect(renderer, &rbg);
+            // Sweet spot bracket (45% - 78%)
+            SDL_SetRenderDrawColor(renderer, 255, 215, 70, 255);
+            SDL_Rect sweet{bar_x + static_cast<int>(bar_w * 0.45f), bar_y,
+                           static_cast<int>(bar_w * 0.33f), 6};
+            SDL_RenderFillRect(renderer, &sweet);
+            // Cursor
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_Rect cur{bar_x + static_cast<int>(bar_w * prog) - 1, bar_y - 2, 3, 10};
+            SDL_RenderFillRect(renderer, &cur);
+        }
 
         // Aim line
         SDL_SetRenderDrawColor(renderer, 240, 240, 240, 255);
         SDL_RenderDrawLine(
             renderer,
-            static_cast<int>(world.player.x),
+            x_off + static_cast<int>(world.player.x),
             y_off + static_cast<int>(world.player.y),
-            static_cast<int>(world.player.x + std::cos(world.player.aim_angle) * 28.0f),
+            x_off + static_cast<int>(world.player.x + std::cos(world.player.aim_angle) * 28.0f),
             y_off + static_cast<int>(world.player.y + std::sin(world.player.aim_angle) * 28.0f));
 
         // Bullets
@@ -342,7 +507,7 @@ int main(int, char**) {
             } else {
                 SDL_SetRenderDrawColor(renderer, 255, 70, 95, 255);
             }
-            draw_circle(renderer, static_cast<int>(b.x), y_off + static_cast<int>(b.y),
+            draw_circle(renderer, x_off + static_cast<int>(b.x), y_off + static_cast<int>(b.y),
                         static_cast<int>(b.radius));
         }
 
@@ -368,6 +533,7 @@ int main(int, char**) {
         SDL_RenderPresent(renderer);
     }
 
+    audio.shutdown();
     if (pad) SDL_GameControllerClose(pad);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
