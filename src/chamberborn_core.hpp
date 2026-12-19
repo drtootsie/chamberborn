@@ -1,0 +1,839 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace chamberborn {
+
+constexpr float kArenaWidth = 960.0f;
+constexpr float kArenaHeight = 560.0f;
+constexpr float kWallMargin = 40.0f;
+constexpr float kPi = 3.14159265358979323846f;
+
+enum class WeaponId : uint8_t {
+    RevolverOfAsh = 0,
+    ScatterPike,
+    TheBeeHive,
+    Count
+};
+
+enum class PatronId : uint8_t {
+    None = 0,
+    Keraunos, // Thunder: chain lightning
+    Aegis9,   // Iron: deflect & armor
+    Pyre      // Forge-Fire: burn & slag pools
+};
+
+enum class BoonSlot : uint8_t {
+    DodgeRoll = 0,
+    ActiveReload,
+    GunBash,
+    SoulBlank
+};
+
+struct Boon {
+    PatronId patron = PatronId::None;
+    BoonSlot slot = BoonSlot::DodgeRoll;
+    const char* name = "";
+    const char* desc = "";
+};
+
+struct WeaponSpec {
+    WeaponId id;
+    const char* name;
+    int mag_size;
+    float fire_cooldown;
+    float reload_time;
+    float projectile_speed;
+    float base_damage;
+    int pellets;
+    float spread_rad;
+    bool homing;
+};
+
+constexpr WeaponSpec kWeapons[] = {
+    {WeaponId::RevolverOfAsh, "REVOLVER OF ASH", 6, 0.24f, 1.05f, 560.0f, 22.0f, 1, 0.03f, false},
+    {WeaponId::ScatterPike, "SCATTER-PIKE", 4, 0.55f, 1.25f, 480.0f, 11.0f, 7, 0.36f, false},
+    {WeaponId::TheBeeHive, "THE BEE-HIVE", 8, 0.22f, 1.15f, 340.0f, 14.0f, 1, 0.14f, true},
+};
+
+inline const WeaponSpec& get_weapon_spec(WeaponId id) {
+    return kWeapons[static_cast<size_t>(id)];
+}
+
+struct Vec2 {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+inline float vec_len(Vec2 v) {
+    return std::sqrt(v.x * v.x + v.y * v.y);
+}
+
+inline Vec2 vec_norm(Vec2 v) {
+    float l = vec_len(v);
+    if (l < 1e-5f) return {1.0f, 0.0f};
+    return {v.x / l, v.y / l};
+}
+
+struct Bullet {
+    bool active = false;
+    bool from_player = false;
+    bool homing = false;
+    bool reflected = false;
+    bool burning = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float radius = 5.0f;
+    float damage = 10.0f;
+    float life = 2.5f;
+    int bounces_left = 0;
+};
+
+enum class EnemyKind : uint8_t {
+    ShellKin = 0,
+    ShotgunDeacon,
+    BouncerCog,
+    SniperLantern,
+    GrandCaliberBoss
+};
+
+struct Enemy {
+    bool active = false;
+    EnemyKind kind = EnemyKind::ShellKin;
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float radius = 16.0f;
+    float hp = 50.0f;
+    float max_hp = 50.0f;
+    float fire_timer = 1.0f;
+    float special_timer = 0.0f;
+    float burn_timer = 0.0f;
+    float aim_angle = 0.0f;
+    bool phase2 = false;
+};
+
+struct PlayerInput {
+    float move_x = 0.0f;
+    float move_y = 0.0f;
+    float aim_x = 1.0f;
+    float aim_y = 0.0f;
+    bool fire_held = false;
+    bool dodge_pressed = false;
+    bool bash_or_reload_pressed = false;
+    bool blank_pressed = false;
+    bool swap_pressed = false;
+};
+
+struct WeaponState {
+    WeaponId id = WeaponId::RevolverOfAsh;
+    int ammo = 6;
+    bool reloading = false;
+    float reload_timer = 0.0f;
+    float fire_timer = 0.0f;
+    bool active_reload_attempted = false;
+};
+
+struct Player {
+    float x = kArenaWidth * 0.5f;
+    float y = kArenaHeight * 0.72f;
+    float radius = 14.0f;
+    float aim_angle = -kPi * 0.5f;
+
+    int hp = 100;
+    int max_hp = 100;
+    int armor = 1;
+    int blanks = 2;
+
+    float dodge_timer = 0.0f;
+    float dodge_cooldown = 0.0f;
+    float dodge_vx = 0.0f;
+    float dodge_vy = 0.0f;
+    bool dodge_refunded_this_roll = false;
+
+    float bash_timer = 0.0f;
+    float bash_cooldown = 0.0f;
+    float invuln_timer = 0.0f;
+
+    int active_slot = 0;
+    WeaponState slots[2]{};
+
+    // Active Patron Boons (4 slots)
+    PatronId boons[4]{PatronId::None, PatronId::None, PatronId::None, PatronId::None};
+};
+
+struct HazardPool {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 34.0f;
+    float life = 3.0f;
+};
+
+enum class RunPhase : uint8_t {
+    Combat = 0,
+    BoonDraft,
+    Victory,
+    GameOver
+};
+
+class GameWorld {
+public:
+    static constexpr size_t kMaxBullets = 512;
+    static constexpr size_t kMaxEnemies = 32;
+    static constexpr size_t kMaxHazards = 24;
+
+    Player player{};
+    std::array<Bullet, kMaxBullets> bullets{};
+    std::array<Enemy, kMaxEnemies> enemies{};
+    std::array<HazardPool, kMaxHazards> hazards{};
+
+    RunPhase phase = RunPhase::Combat;
+    int room_index = 1;
+    int total_rooms = 5;
+    int kills = 0;
+    int reflected_count = 0;
+    int active_reloads = 0;
+    int lightning_arcs = 0;
+    float blank_flash_timer = 0.0f;
+    uint32_t rng_state = 0xC4A3B317u;
+
+    std::array<Boon, 3> draft_choices{};
+
+    GameWorld() { reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive); }
+
+    void reset(WeaponId primary, WeaponId secondary) {
+        player = Player{};
+        player.slots[0].id = primary;
+        player.slots[0].ammo = get_weapon_spec(primary).mag_size;
+        player.slots[1].id = secondary;
+        player.slots[1].ammo = get_weapon_spec(secondary).mag_size;
+
+        for (auto& b : bullets) b.active = false;
+        for (auto& e : enemies) e.active = false;
+        for (auto& h : hazards) h.active = false;
+
+        phase = RunPhase::Combat;
+        room_index = 1;
+        kills = 0;
+        reflected_count = 0;
+        active_reloads = 0;
+        lightning_arcs = 0;
+        blank_flash_timer = 0.0f;
+        spawn_room(room_index);
+    }
+
+    WeaponState& current_weapon() { return player.slots[player.active_slot]; }
+    const WeaponState& current_weapon() const { return player.slots[player.active_slot]; }
+
+    bool has_boon(BoonSlot slot, PatronId patron) const {
+        return player.boons[static_cast<size_t>(slot)] == patron;
+    }
+
+    void grant_boon(PatronId patron, BoonSlot slot) {
+        player.boons[static_cast<size_t>(slot)] = patron;
+    }
+
+    void choose_draft_boon(int idx) {
+        if (phase != RunPhase::BoonDraft || idx < 0 || idx >= 3) return;
+        const auto& choice = draft_choices[static_cast<size_t>(idx)];
+        grant_boon(choice.patron, choice.slot);
+        room_index++;
+        phase = RunPhase::Combat;
+        spawn_room(room_index);
+    }
+
+    void step(float dt, const PlayerInput& in) {
+        if (blank_flash_timer > 0.0f) {
+            blank_flash_timer = std::max(0.0f, blank_flash_timer - dt);
+        }
+        if (phase != RunPhase::Combat) return;
+
+        update_player(dt, in);
+        update_enemies(dt);
+        update_bullets(dt);
+        update_hazards(dt);
+        check_room_clear();
+    }
+
+    int active_enemy_count() const {
+        int c = 0;
+        for (const auto& e : enemies) {
+            if (e.active) c++;
+        }
+        return c;
+    }
+
+    int active_enemy_bullet_count() const {
+        int c = 0;
+        for (const auto& b : bullets) {
+            if (b.active && !b.from_player) c++;
+        }
+        return c;
+    }
+
+private:
+    float rand_unit() {
+        rng_state ^= rng_state << 13;
+        rng_state ^= rng_state >> 17;
+        rng_state ^= rng_state << 5;
+        return static_cast<float>(rng_state & 0xFFFFu) / 65535.0f;
+    }
+
+    float rand_range(float lo, float hi) {
+        return lo + (hi - lo) * rand_unit();
+    }
+
+    void spawn_bullet(bool from_player, float x, float y, float vx, float vy,
+                      float radius, float damage, bool homing = false,
+                      bool burning = false, int bounces = 0) {
+        for (auto& b : bullets) {
+            if (!b.active) {
+                b.active = true;
+                b.from_player = from_player;
+                b.homing = homing;
+                b.reflected = false;
+                b.burning = burning;
+                b.x = x;
+                b.y = y;
+                b.vx = vx;
+                b.vy = vy;
+                b.radius = radius;
+                b.damage = damage;
+                b.life = 3.0f;
+                b.bounces_left = bounces;
+                return;
+            }
+        }
+    }
+
+    void spawn_hazard(float x, float y) {
+        for (auto& h : hazards) {
+            if (!h.active) {
+                h.active = true;
+                h.x = x;
+                h.y = y;
+                h.radius = 34.0f;
+                h.life = 3.0f;
+                return;
+            }
+        }
+    }
+
+    void spawn_enemy(EnemyKind kind, float x, float y) {
+        for (auto& e : enemies) {
+            if (!e.active) {
+                e.active = true;
+                e.kind = kind;
+                e.x = x;
+                e.y = y;
+                e.vx = 0.0f;
+                e.vy = 0.0f;
+                e.burn_timer = 0.0f;
+                e.phase2 = false;
+                e.special_timer = 0.0f;
+                switch (kind) {
+                    case EnemyKind::ShellKin:
+                        e.radius = 15.0f;
+                        e.max_hp = 55.0f;
+                        e.fire_timer = rand_range(0.6f, 1.4f);
+                        break;
+                    case EnemyKind::ShotgunDeacon:
+                        e.radius = 19.0f;
+                        e.max_hp = 95.0f;
+                        e.fire_timer = rand_range(1.1f, 1.8f);
+                        break;
+                    case EnemyKind::BouncerCog:
+                        e.radius = 16.0f;
+                        e.max_hp = 70.0f;
+                        e.vx = (rand_unit() > 0.5f ? 1.0f : -1.0f) * 145.0f;
+                        e.vy = (rand_unit() > 0.5f ? 1.0f : -1.0f) * 145.0f;
+                        e.fire_timer = 1.2f;
+                        break;
+                    case EnemyKind::SniperLantern:
+                        e.radius = 15.0f;
+                        e.max_hp = 60.0f;
+                        e.fire_timer = 1.8f;
+                        break;
+                    case EnemyKind::GrandCaliberBoss:
+                        e.radius = 34.0f;
+                        e.max_hp = 720.0f;
+                        e.fire_timer = 0.8f;
+                        break;
+                }
+                e.hp = e.max_hp;
+                return;
+            }
+        }
+    }
+
+    void spawn_room(int room) {
+        for (auto& b : bullets) b.active = false;
+        for (auto& e : enemies) e.active = false;
+        for (auto& h : hazards) h.active = false;
+
+        player.x = kArenaWidth * 0.5f;
+        player.y = kArenaHeight * 0.78f;
+        player.blanks = std::min(3, player.blanks + 1);
+
+        if (room >= total_rooms) {
+            spawn_enemy(EnemyKind::GrandCaliberBoss, kArenaWidth * 0.5f, kArenaHeight * 0.28f);
+            return;
+        }
+
+        int count = 3 + room;
+        for (int i = 0; i < count; ++i) {
+            float x = rand_range(kWallMargin + 60.0f, kArenaWidth - kWallMargin - 60.0f);
+            float y = rand_range(kWallMargin + 40.0f, kArenaHeight * 0.45f);
+            EnemyKind kind = EnemyKind::ShellKin;
+            int roll = (i + room) % 4;
+            if (roll == 1) kind = EnemyKind::ShotgunDeacon;
+            else if (roll == 2) kind = EnemyKind::BouncerCog;
+            else if (roll == 3 && room >= 2) kind = EnemyKind::SniperLantern;
+            spawn_enemy(kind, x, y);
+        }
+    }
+
+    void trigger_chain_lightning(float origin_x, float origin_y, float dmg) {
+        int hits = 0;
+        for (auto& e : enemies) {
+            if (!e.active) continue;
+            float dx = e.x - origin_x;
+            float dy = e.y - origin_y;
+            if (dx * dx + dy * dy <= 280.0f * 280.0f) {
+                damage_enemy(e, dmg);
+                lightning_arcs++;
+                if (++hits >= 3) break;
+            }
+        }
+    }
+
+    void update_player(float dt, const PlayerInput& in) {
+        if (player.invuln_timer > 0.0f) player.invuln_timer = std::max(0.0f, player.invuln_timer - dt);
+        if (player.dodge_cooldown > 0.0f) player.dodge_cooldown = std::max(0.0f, player.dodge_cooldown - dt);
+        if (player.bash_cooldown > 0.0f) player.bash_cooldown = std::max(0.0f, player.bash_cooldown - dt);
+        if (player.bash_timer > 0.0f) player.bash_timer = std::max(0.0f, player.bash_timer - dt);
+
+        if (in.swap_pressed) {
+            player.active_slot = 1 - player.active_slot;
+        }
+
+        float aim_mag = std::sqrt(in.aim_x * in.aim_x + in.aim_y * in.aim_y);
+        if (aim_mag > 0.2f) {
+            player.aim_angle = std::atan2(in.aim_y, in.aim_x);
+        }
+
+        // Dodge Roll (LT)
+        if (in.dodge_pressed && player.dodge_timer <= 0.0f && player.dodge_cooldown <= 0.0f) {
+            Vec2 dir = vec_norm({in.move_x, in.move_y});
+            if (std::abs(in.move_x) < 0.1f && std::abs(in.move_y) < 0.1f) {
+                dir = {std::cos(player.aim_angle), std::sin(player.aim_angle)};
+            }
+            player.dodge_timer = 0.26f;
+            player.dodge_cooldown = 0.42f;
+            player.dodge_vx = dir.x * 460.0f;
+            player.dodge_vy = dir.y * 460.0f;
+            player.dodge_refunded_this_roll = false;
+
+            if (has_boon(BoonSlot::DodgeRoll, PatronId::Pyre)) {
+                spawn_hazard(player.x, player.y);
+            }
+        }
+
+        if (player.dodge_timer > 0.0f) {
+            player.dodge_timer = std::max(0.0f, player.dodge_timer - dt);
+            player.x += player.dodge_vx * dt;
+            player.y += player.dodge_vy * dt;
+
+            // Rolling through enemy bullets refunds 1 shell (Gungeon x Hades flow)
+            if (!player.dodge_refunded_this_roll) {
+                for (auto& b : bullets) {
+                    if (!b.active || b.from_player) continue;
+                    float dx = b.x - player.x;
+                    float dy = b.y - player.y;
+                    if (dx * dx + dy * dy <= (player.radius + b.radius + 6.0f) * (player.radius + b.radius + 6.0f)) {
+                        auto& w = current_weapon();
+                        const auto& spec = get_weapon_spec(w.id);
+                        if (w.ammo < spec.mag_size) {
+                            w.ammo++;
+                        }
+                        if (has_boon(BoonSlot::DodgeRoll, PatronId::Aegis9)) {
+                            b.from_player = true;
+                            b.reflected = true;
+                            b.vx = -b.vx * 1.5f;
+                            b.vy = -b.vy * 1.5f;
+                            b.damage = 28.0f;
+                            reflected_count++;
+                        }
+                        player.dodge_refunded_this_roll = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            Vec2 move{in.move_x, in.move_y};
+            float mlen = vec_len(move);
+            if (mlen > 1.0f) move = {move.x / mlen, move.y / mlen};
+            player.x += move.x * 235.0f * dt;
+            player.y += move.y * 235.0f * dt;
+        }
+
+        player.x = std::clamp(player.x, kWallMargin + player.radius, kArenaWidth - kWallMargin - player.radius);
+        player.y = std::clamp(player.y, kWallMargin + player.radius, kArenaHeight - kWallMargin - player.radius);
+
+        // Soul Blank (LB)
+        if (in.blank_pressed && player.blanks > 0) {
+            player.blanks--;
+            blank_flash_timer = 0.25f;
+            for (auto& b : bullets) {
+                if (b.active && !b.from_player) {
+                    if (has_boon(BoonSlot::SoulBlank, PatronId::Aegis9)) {
+                        b.from_player = true;
+                        b.homing = true;
+                        b.reflected = true;
+                        b.damage = 18.0f;
+                        reflected_count++;
+                    } else {
+                        b.active = false;
+                    }
+                }
+            }
+            if (has_boon(BoonSlot::SoulBlank, PatronId::Keraunos)) {
+                trigger_chain_lightning(player.x, player.y, 45.0f);
+            }
+            if (has_boon(BoonSlot::SoulBlank, PatronId::Pyre)) {
+                for (auto& e : enemies) {
+                    if (e.active) {
+                        e.burn_timer = 3.0f;
+                        damage_enemy(e, 25.0f);
+                    }
+                }
+            }
+        }
+
+        // Weapon cooldowns & Active Reload / Gun-Bash (RB)
+        auto& w = current_weapon();
+        const auto& spec = get_weapon_spec(w.id);
+        if (w.fire_timer > 0.0f) w.fire_timer = std::max(0.0f, w.fire_timer - dt);
+
+        if (w.reloading) {
+            w.reload_timer -= dt;
+            float progress = 1.0f - (w.reload_timer / spec.reload_time);
+            if (in.bash_or_reload_pressed && !w.active_reload_attempted) {
+                w.active_reload_attempted = true;
+                // Active Reload sweet spot: 45% - 78%
+                if (progress >= 0.45f && progress <= 0.78f) {
+                    w.reloading = false;
+                    w.reload_timer = 0.0f;
+                    w.ammo = spec.mag_size;
+                    active_reloads++;
+                    if (has_boon(BoonSlot::ActiveReload, PatronId::Keraunos)) {
+                        trigger_chain_lightning(player.x, player.y, 32.0f);
+                    }
+                    if (has_boon(BoonSlot::ActiveReload, PatronId::Aegis9)) {
+                        player.armor = std::min(3, player.armor + 1);
+                    }
+                }
+            }
+            if (w.reloading && w.reload_timer <= 0.0f) {
+                w.reloading = false;
+                w.reload_timer = 0.0f;
+                w.ammo = spec.mag_size;
+            }
+        } else if (in.bash_or_reload_pressed && player.bash_cooldown <= 0.0f) {
+            // Gun-Bash (melee deflect arc) + manual reload if low
+            player.bash_timer = 0.16f;
+            player.bash_cooldown = 0.35f;
+            float bash_cx = player.x + std::cos(player.aim_angle) * 28.0f;
+            float bash_cy = player.y + std::sin(player.aim_angle) * 28.0f;
+            for (auto& b : bullets) {
+                if (!b.active || b.from_player) continue;
+                float dx = b.x - bash_cx;
+                float dy = b.y - bash_cy;
+                if (dx * dx + dy * dy <= 42.0f * 42.0f) {
+                    b.from_player = true;
+                    b.reflected = true;
+                    b.vx = std::cos(player.aim_angle) * 520.0f;
+                    b.vy = std::sin(player.aim_angle) * 520.0f;
+                    b.damage = 28.0f;
+                    reflected_count++;
+                }
+            }
+            for (auto& e : enemies) {
+                if (!e.active) continue;
+                float dx = e.x - bash_cx;
+                float dy = e.y - bash_cy;
+                if (dx * dx + dy * dy <= (e.radius + 36.0f) * (e.radius + 36.0f)) {
+                    damage_enemy(e, 24.0f);
+                    if (has_boon(BoonSlot::GunBash, PatronId::Pyre)) {
+                        e.burn_timer = 2.5f;
+                    }
+                }
+            }
+        }
+
+        // Firing (RT)
+        if (in.fire_held && !w.reloading && w.fire_timer <= 0.0f) {
+            if (w.ammo <= 0) {
+                w.reloading = true;
+                w.reload_timer = spec.reload_time;
+                w.active_reload_attempted = false;
+            } else {
+                bool is_last_shot = (w.ammo == 1);
+                w.ammo--;
+                w.fire_timer = spec.fire_cooldown;
+
+                float dmg = spec.base_damage;
+                bool ignite = has_boon(BoonSlot::ActiveReload, PatronId::Pyre);
+                if (w.id == WeaponId::RevolverOfAsh && is_last_shot) {
+                    dmg *= 2.5f;
+                    ignite = true;
+                }
+
+                for (int p = 0; p < spec.pellets; ++p) {
+                    float offset = (spec.pellets == 1)
+                                       ? rand_range(-spec.spread_rad, spec.spread_rad)
+                                       : -spec.spread_rad * 0.5f +
+                                             spec.spread_rad * (static_cast<float>(p) / static_cast<float>(spec.pellets - 1));
+                    float ang = player.aim_angle + offset;
+                    spawn_bullet(true,
+                                 player.x + std::cos(ang) * 18.0f,
+                                 player.y + std::sin(ang) * 18.0f,
+                                 std::cos(ang) * spec.projectile_speed,
+                                 std::sin(ang) * spec.projectile_speed,
+                                 5.0f, dmg, spec.homing, ignite, spec.homing ? 1 : 0);
+                }
+
+                if (w.ammo == 0) {
+                    w.reloading = true;
+                    w.reload_timer = spec.reload_time;
+                    w.active_reload_attempted = false;
+                }
+            }
+        }
+    }
+
+    void damage_player(int amount) {
+        if (player.dodge_timer > 0.0f || player.invuln_timer > 0.0f) return;
+        player.invuln_timer = 0.75f;
+        if (player.armor > 0) {
+            player.armor--;
+            return;
+        }
+        player.hp = std::max(0, player.hp - amount);
+        if (player.hp == 0) {
+            phase = RunPhase::GameOver;
+        }
+    }
+
+    void damage_enemy(Enemy& e, float dmg) {
+        if (!e.active) return;
+        e.hp -= dmg;
+        if (e.hp <= 0.0f) {
+            e.active = false;
+            kills++;
+        }
+    }
+
+    void update_enemies(float dt) {
+        for (auto& e : enemies) {
+            if (!e.active) continue;
+
+            if (e.burn_timer > 0.0f) {
+                e.burn_timer = std::max(0.0f, e.burn_timer - dt);
+                damage_enemy(e, 14.0f * dt);
+                if (!e.active) continue;
+            }
+
+            float dx = player.x - e.x;
+            float dy = player.y - e.y;
+            float dist = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+            float ang_to_player = std::atan2(dy, dx);
+
+            if (e.kind == EnemyKind::BouncerCog) {
+                e.x += e.vx * dt;
+                e.y += e.vy * dt;
+                if (e.x < kWallMargin + e.radius || e.x > kArenaWidth - kWallMargin - e.radius) e.vx = -e.vx;
+                if (e.y < kWallMargin + e.radius || e.y > kArenaHeight - kWallMargin - e.radius) e.vy = -e.vy;
+                e.x = std::clamp(e.x, kWallMargin + e.radius, kArenaWidth - kWallMargin - e.radius);
+                e.y = std::clamp(e.y, kWallMargin + e.radius, kArenaHeight - kWallMargin - e.radius);
+            } else if (e.kind != EnemyKind::GrandCaliberBoss) {
+                float speed = (e.kind == EnemyKind::ShotgunDeacon) ? 55.0f : 78.0f;
+                if (dist > 160.0f) {
+                    e.x += (dx / dist) * speed * dt;
+                    e.y += (dy / dist) * speed * dt;
+                }
+            } else {
+                // Boss strafes horizontally
+                e.special_timer += dt;
+                e.x = kArenaWidth * 0.5f + std::sin(e.special_timer * 1.1f) * 220.0f;
+                if (!e.phase2 && e.hp <= e.max_hp * 0.5f) {
+                    e.phase2 = true;
+                }
+            }
+
+            e.fire_timer -= dt;
+            if (e.fire_timer <= 0.0f) {
+                switch (e.kind) {
+                    case EnemyKind::ShellKin:
+                        e.fire_timer = 1.45f;
+                        spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 210.0f,
+                                     std::sin(ang_to_player) * 210.0f, 6.0f, 12.0f);
+                        break;
+                    case EnemyKind::ShotgunDeacon:
+                        e.fire_timer = 2.0f;
+                        for (int i = -2; i <= 2; ++i) {
+                            float a = ang_to_player + static_cast<float>(i) * 0.18f;
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 195.0f,
+                                         std::sin(a) * 195.0f, 6.0f, 12.0f);
+                        }
+                        break;
+                    case EnemyKind::BouncerCog:
+                        e.fire_timer = 1.5f;
+                        for (int i = 0; i < 4; ++i) {
+                            float a = static_cast<float>(i) * (kPi * 0.5f);
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 185.0f,
+                                         std::sin(a) * 185.0f, 6.0f, 12.0f);
+                        }
+                        break;
+                    case EnemyKind::SniperLantern:
+                        e.fire_timer = 2.2f;
+                        spawn_bullet(false, e.x, e.y, std::cos(ang_to_player) * 410.0f,
+                                     std::sin(ang_to_player) * 410.0f, 5.0f, 18.0f);
+                        break;
+                    case EnemyKind::GrandCaliberBoss: {
+                        e.fire_timer = e.phase2 ? 0.55f : 0.85f;
+                        int spokes = e.phase2 ? 12 : 8;
+                        for (int i = 0; i < spokes; ++i) {
+                            float a = e.special_timer * 1.8f +
+                                      (2.0f * kPi * static_cast<float>(i) / static_cast<float>(spokes));
+                            spawn_bullet(false, e.x, e.y, std::cos(a) * 205.0f,
+                                         std::sin(a) * 205.0f, 6.5f, 15.0f);
+                        }
+                        break;
+                    }
+                }
+            }
+            e.aim_angle = ang_to_player;
+        }
+    }
+
+    void update_bullets(float dt) {
+        for (auto& b : bullets) {
+            if (!b.active) continue;
+            b.life -= dt;
+            if (b.life <= 0.0f) {
+                b.active = false;
+                continue;
+            }
+
+            if (b.from_player && b.homing) {
+                float best_d2 = 300.0f * 300.0f;
+                const Enemy* target = nullptr;
+                for (const auto& e : enemies) {
+                    if (!e.active) continue;
+                    float dx = e.x - b.x;
+                    float dy = e.y - b.y;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        target = &e;
+                    }
+                }
+                if (target) {
+                    float spd = std::sqrt(b.vx * b.vx + b.vy * b.vy);
+                    Vec2 dir = vec_norm({target->x - b.x, target->y - b.y});
+                    b.vx = b.vx * 0.90f + dir.x * spd * 0.10f;
+                    b.vy = b.vy * 0.90f + dir.y * spd * 0.10f;
+                }
+            }
+
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+
+            bool hit_wall = (b.x < kWallMargin || b.x > kArenaWidth - kWallMargin ||
+                             b.y < kWallMargin || b.y > kArenaHeight - kWallMargin);
+            if (hit_wall) {
+                if (b.bounces_left > 0) {
+                    b.bounces_left--;
+                    if (b.x < kWallMargin || b.x > kArenaWidth - kWallMargin) b.vx = -b.vx;
+                    if (b.y < kWallMargin || b.y > kArenaHeight - kWallMargin) b.vy = -b.vy;
+                    b.x = std::clamp(b.x, kWallMargin, kArenaWidth - kWallMargin);
+                    b.y = std::clamp(b.y, kWallMargin, kArenaHeight - kWallMargin);
+                } else {
+                    b.active = false;
+                    continue;
+                }
+            }
+
+            if (b.from_player) {
+                for (auto& e : enemies) {
+                    if (!e.active) continue;
+                    float dx = e.x - b.x;
+                    float dy = e.y - b.y;
+                    float r = e.radius + b.radius;
+                    if (dx * dx + dy * dy <= r * r) {
+                        if (b.burning) e.burn_timer = 2.5f;
+                        damage_enemy(e, b.damage);
+                        b.active = false;
+                        break;
+                    }
+                }
+            } else {
+                float dx = player.x - b.x;
+                float dy = player.y - b.y;
+                float r = player.radius + b.radius - 2.0f;
+                if (dx * dx + dy * dy <= r * r) {
+                    if (player.dodge_timer <= 0.0f) {
+                        damage_player(static_cast<int>(b.damage));
+                        b.active = false;
+                    }
+                }
+            }
+        }
+    }
+
+    void update_hazards(float dt) {
+        for (auto& h : hazards) {
+            if (!h.active) continue;
+            h.life -= dt;
+            if (h.life <= 0.0f) {
+                h.active = false;
+                continue;
+            }
+            for (auto& e : enemies) {
+                if (!e.active) continue;
+                float dx = e.x - h.x;
+                float dy = e.y - h.y;
+                float r = e.radius + h.radius;
+                if (dx * dx + dy * dy <= r * r) {
+                    e.burn_timer = 2.0f;
+                    damage_enemy(e, 18.0f * dt);
+                }
+            }
+        }
+    }
+
+    void check_room_clear() {
+        if (active_enemy_count() > 0) return;
+        if (room_index >= total_rooms) {
+            phase = RunPhase::Victory;
+            return;
+        }
+        draft_choices = {{
+            {PatronId::Keraunos, BoonSlot::ActiveReload, "CAPACITOR SNAP", "ACTIVE RELOAD FIRES CHAIN LIGHTNING"},
+            {PatronId::Aegis9, BoonSlot::DodgeRoll, "MIRROR ROLL", "ROLL THROUGH BULLETS TO REFLECT 150 PCT"},
+            {PatronId::Pyre, BoonSlot::SoulBlank, "SUPERNOVA", "BLANK IGNITES ALL FOES IN ROOM"}
+        }};
+        phase = RunPhase::BoonDraft;
+    }
+};
+
+} // namespace chamberborn
