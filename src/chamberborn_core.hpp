@@ -91,6 +91,25 @@ inline const WeaponSpec& get_weapon_spec(WeaponId id) {
     return kWeapons[static_cast<size_t>(id)];
 }
 
+enum class AspectId : uint8_t {
+    Standard = 0,
+    Awakened = 1
+};
+
+inline const char* get_aspect_name(WeaponId id, AspectId aspect) {
+    if (aspect == AspectId::Standard) return "STOCK";
+    switch (id) {
+        case WeaponId::RevolverOfAsh: return "ASPECT OF CINDER";
+        case WeaponId::ScatterPike: return "ASPECT OF TEMPEST";
+        case WeaponId::TheBeeHive: return "ASPECT OF SWARM";
+        case WeaponId::RicochetSaw: return "ASPECT OF RAZOR";
+        case WeaponId::AnvilCannon: return "ASPECT OF TITAN";
+        case WeaponId::MirrorLock: return "ASPECT OF PRISM";
+        case WeaponId::Count: break;
+    }
+    return "STOCK";
+}
+
 struct Vec2 {
     float x = 0.0f;
     float y = 0.0f;
@@ -197,7 +216,30 @@ struct MetaSaveData {
     int armor_rank = 0;
     int blank_rank = 0;
     uint32_t unlocked_weapons_mask = 0x3Fu;
+    uint32_t unlocked_aspects_mask = 0u;
+    uint32_t selected_aspects_mask = 0u;
 };
+
+inline bool is_aspect_unlocked(const MetaSaveData& data, WeaponId id) {
+    return (data.unlocked_aspects_mask & (1u << static_cast<uint32_t>(id))) != 0u;
+}
+
+inline bool is_aspect_selected(const MetaSaveData& data, WeaponId id) {
+    return (data.selected_aspects_mask & (1u << static_cast<uint32_t>(id))) != 0u;
+}
+
+inline bool buy_or_toggle_aspect(MetaSaveData& data, WeaponId id) {
+    uint32_t bit = 1u << static_cast<uint32_t>(id);
+    if ((data.unlocked_aspects_mask & bit) != 0u) {
+        data.selected_aspects_mask ^= bit;
+        return true;
+    }
+    if (data.brass_casings < 30) return false;
+    data.brass_casings -= 30;
+    data.unlocked_aspects_mask |= bit;
+    data.selected_aspects_mask |= bit;
+    return true;
+}
 
 inline int upgrade_cost(int slot, int rank) {
     if (slot == 0) return 25 * (rank + 1); // Vitality (max 3)
@@ -242,7 +284,9 @@ inline std::string serialize_save(const MetaSaveData& data) {
         << "vitality_rank=" << data.vitality_rank << "\n"
         << "armor_rank=" << data.armor_rank << "\n"
         << "blank_rank=" << data.blank_rank << "\n"
-        << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n";
+        << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n"
+        << "unlocked_aspects_mask=" << data.unlocked_aspects_mask << "\n"
+        << "selected_aspects_mask=" << data.selected_aspects_mask << "\n";
     return out.str();
 }
 
@@ -269,6 +313,8 @@ inline bool deserialize_save(const std::string& text, MetaSaveData& out) {
             else if (key == "armor_rank") { out.armor_rank = std::clamp(iv, 0, 2); any = true; }
             else if (key == "blank_rank") { out.blank_rank = std::clamp(iv, 0, 2); any = true; }
             else if (key == "unlocked_weapons_mask") { out.unlocked_weapons_mask = static_cast<uint32_t>(std::max(1, iv)); any = true; }
+            else if (key == "unlocked_aspects_mask") { out.unlocked_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
+            else if (key == "selected_aspects_mask") { out.selected_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
         } catch (...) {
             continue;
         }
@@ -291,6 +337,7 @@ struct PlayerInput {
 
 struct WeaponState {
     WeaponId id = WeaponId::RevolverOfAsh;
+    AspectId aspect = AspectId::Standard;
     int ammo = 6;
     bool reloading = false;
     float reload_timer = 0.0f;
@@ -368,6 +415,7 @@ public:
     RunPhase phase = RunPhase::Combat;
     int room_index = 1;
     int total_rooms = 15;
+    bool endless_mode = false;
     int heat_level = 0;
     int kills = 0;
     int urns_broken = 0;
@@ -401,6 +449,8 @@ public:
 
         phase = RunPhase::Combat;
         room_index = 1;
+        total_rooms = 15;
+        endless_mode = false;
         heat_level = std::clamp(heat, 0, 5);
         kills = 0;
         urns_broken = 0;
@@ -416,16 +466,43 @@ public:
         spawn_room(room_index);
     }
 
+    static int effective_mag_size(const WeaponState& w) {
+        int mag = get_weapon_spec(w.id).mag_size;
+        if (w.id == WeaponId::TheBeeHive && w.aspect == AspectId::Awakened) mag += 2;
+        return mag;
+    }
+
+    static float effective_fire_cooldown(const WeaponState& w) {
+        float cd = get_weapon_spec(w.id).fire_cooldown;
+        if (w.id == WeaponId::TheBeeHive && w.aspect == AspectId::Awakened) cd *= 0.78f;
+        return cd;
+    }
+
     void apply_meta_upgrades(const MetaSaveData& meta) {
         player.max_hp = 100 + meta.vitality_rank * 15;
         player.hp = player.max_hp;
         player.armor = 1 + meta.armor_rank;
         player.blanks = 2 + meta.blank_rank;
+        for (int i = 0; i < 2; ++i) {
+            player.slots[i].aspect = is_aspect_selected(meta, player.slots[i].id)
+                                         ? AspectId::Awakened
+                                         : AspectId::Standard;
+            player.slots[i].ammo = effective_mag_size(player.slots[i]);
+        }
+    }
+
+    void enter_endless_spire() {
+        endless_mode = true;
+        total_rooms = 999;
+        room_index = 16;
+        phase = RunPhase::Combat;
+        spawn_room(room_index);
     }
 
     BiomeId current_biome() const {
-        if (room_index <= 5) return BiomeId::BrassCatacombs;
-        if (room_index <= 10) return BiomeId::GunpowderFoundry;
+        int cycle_room = ((room_index - 1) % 15) + 1;
+        if (cycle_room <= 5) return BiomeId::BrassCatacombs;
+        if (cycle_room <= 10) return BiomeId::GunpowderFoundry;
         return BiomeId::ClockworkVault;
     }
 
@@ -592,7 +669,7 @@ private:
                 player.hp = std::min(player.max_hp, player.hp + 8);
             } else {
                 auto& w = current_weapon();
-                w.ammo = std::min(get_weapon_spec(w.id).mag_size, w.ammo + 1);
+                w.ammo = std::min(effective_mag_size(w), w.ammo + 1);
             }
         }
     }
@@ -725,14 +802,31 @@ private:
             spawn_enemy(EnemyKind::FurnaceWardenBoss, kArenaWidth * 0.5f, kArenaHeight * 0.26f);
             return;
         }
-        if (room >= total_rooms) {
+        if (room == 15) {
             spawn_enemy(EnemyKind::ChronosAutomatonBoss, kArenaWidth * 0.5f, kArenaHeight * 0.25f);
             return;
         }
+        if (room > 15 && room % 5 == 0) {
+            int boss_cycle = (room / 5) % 3;
+            EnemyKind bk = (boss_cycle == 1) ? EnemyKind::GrandCaliberBoss
+                         : (boss_cycle == 2) ? EnemyKind::FurnaceWardenBoss
+                                             : EnemyKind::ChronosAutomatonBoss;
+            spawn_enemy(bk, kArenaWidth * 0.5f, kArenaHeight * 0.25f);
+            float scale = 1.0f + 0.12f * static_cast<float>(room - 15);
+            for (auto& e : enemies) {
+                if (e.active) {
+                    e.hp *= scale;
+                    e.max_hp *= scale;
+                }
+            }
+            return;
+        }
 
-        bool foundry = (room >= 6 && room <= 10);
-        bool vault = (room >= 11);
-        int count = vault ? (5 + (room - 10)) : (foundry ? (4 + (room - 5)) : (3 + room));
+        int cycle_room = ((room - 1) % 15) + 1;
+        bool foundry = (cycle_room >= 6 && cycle_room <= 10);
+        bool vault = (cycle_room >= 11);
+        int base_count = vault ? (5 + (cycle_room - 10)) : (foundry ? (4 + (cycle_room - 5)) : (3 + cycle_room));
+        int count = (room > 15) ? std::min(14, base_count + (room - 15) / 2) : base_count;
         for (int i = 0; i < count; ++i) {
             float x = rand_range(kWallMargin + 60.0f, kArenaWidth - kWallMargin - 60.0f);
             float y = rand_range(kWallMargin + 40.0f, kArenaHeight * 0.42f);
@@ -753,9 +847,18 @@ private:
                 int roll = (i + room) % 4;
                 if (roll == 1) kind = EnemyKind::ShotgunDeacon;
                 else if (roll == 2) kind = EnemyKind::BouncerCog;
-                else if (roll == 3 && room >= 2) kind = EnemyKind::SniperLantern;
+                else if (roll == 3 && cycle_room >= 2) kind = EnemyKind::SniperLantern;
             }
             spawn_enemy(kind, x, y);
+        }
+        if (room > 15) {
+            float scale = 1.0f + 0.10f * static_cast<float>(room - 15);
+            for (auto& e : enemies) {
+                if (e.active) {
+                    e.hp *= scale;
+                    e.max_hp *= scale;
+                }
+            }
         }
     }
 
@@ -842,8 +945,8 @@ private:
                     float dy = b.y - player.y;
                     if (dx * dx + dy * dy <= (player.radius + b.radius + 6.0f) * (player.radius + b.radius + 6.0f)) {
                         auto& w = current_weapon();
-                        const auto& spec = get_weapon_spec(w.id);
-                        if (w.ammo < spec.mag_size) {
+                        const int mag = effective_mag_size(w);
+                        if (w.ammo < mag) {
                             w.ammo++;
                         }
                         if (has_boon(BoonSlot::DodgeRoll, PatronId::Aegis9)) {
@@ -925,7 +1028,7 @@ private:
                 if (progress >= 0.45f && progress <= 0.78f) {
                     w.reloading = false;
                     w.reload_timer = 0.0f;
-                    w.ammo = spec.mag_size;
+                    w.ammo = effective_mag_size(w);
                     active_reloads++;
                     events.sfx_reload_ok = true;
                     if (has_boon(BoonSlot::ActiveReload, PatronId::Keraunos)) {
@@ -939,7 +1042,7 @@ private:
             if (w.reloading && w.reload_timer <= 0.0f) {
                 w.reloading = false;
                 w.reload_timer = 0.0f;
-                w.ammo = spec.mag_size;
+                w.ammo = effective_mag_size(w);
             }
         } else if (in.bash_or_reload_pressed && player.bash_cooldown <= 0.0f) {
             player.bash_timer = 0.16f;
@@ -992,30 +1095,63 @@ private:
             } else {
                 bool is_last_shot = (w.ammo == 1);
                 w.ammo--;
-                w.fire_timer = spec.fire_cooldown;
+                w.fire_timer = effective_fire_cooldown(w);
                 events.sfx_shoot = true;
                 add_shake(0.05f, 1.8f);
 
                 float dmg = spec.base_damage;
+                int pellets = spec.pellets;
+                float spread = spec.spread_rad;
+                float spd = spec.projectile_speed;
+                int bounces = spec.bounces;
+                float bradius = spec.bullet_radius;
                 bool ignite = has_boon(BoonSlot::ActiveReload, PatronId::Pyre);
                 if (w.id == WeaponId::RevolverOfAsh && is_last_shot) {
                     dmg *= 2.5f;
                     ignite = true;
                 }
+                if (w.aspect == AspectId::Awakened) {
+                    switch (w.id) {
+                        case WeaponId::RevolverOfAsh:
+                            dmg *= 1.30f;
+                            ignite = true;
+                            break;
+                        case WeaponId::ScatterPike:
+                            pellets += 2;
+                            spread *= 0.75f;
+                            break;
+                        case WeaponId::TheBeeHive:
+                            break; // Applied via effective_mag_size & effective_fire_cooldown
+                        case WeaponId::RicochetSaw:
+                            bounces += 2;
+                            spd *= 1.25f;
+                            break;
+                        case WeaponId::AnvilCannon:
+                            dmg *= 1.30f;
+                            bradius += 4.0f;
+                            break;
+                        case WeaponId::MirrorLock:
+                            dmg *= 1.25f;
+                            pellets += 1;
+                            break;
+                        case WeaponId::Count:
+                            break;
+                    }
+                }
 
-                for (int p = 0; p < spec.pellets; ++p) {
-                    float offset = (spec.pellets == 1)
-                                       ? rand_range(-spec.spread_rad, spec.spread_rad)
-                                       : -spec.spread_rad * 0.5f +
-                                             spec.spread_rad * (static_cast<float>(p) / static_cast<float>(spec.pellets - 1));
+                for (int p = 0; p < pellets; ++p) {
+                    float offset = (pellets == 1)
+                                       ? rand_range(-spread, spread)
+                                       : -spread * 0.5f +
+                                             spread * (static_cast<float>(p) / static_cast<float>(pellets - 1));
                     float ang = player.aim_angle + offset;
                     spawn_bullet(true,
                                  player.x + std::cos(ang) * 18.0f,
                                  player.y + std::sin(ang) * 18.0f,
-                                 std::cos(ang) * spec.projectile_speed,
-                                 std::sin(ang) * spec.projectile_speed,
-                                 spec.bullet_radius, dmg, spec.homing, ignite,
-                                 spec.bounces, spec.explosive);
+                                 std::cos(ang) * spd,
+                                 std::sin(ang) * spd,
+                                 bradius, dmg, spec.homing, ignite,
+                                 bounces, spec.explosive);
                 }
 
                 if (w.ammo == 0) {
@@ -1369,7 +1505,7 @@ private:
 
     void check_room_clear() {
         if (active_enemy_count() > 0) return;
-        if (room_index >= total_rooms) {
+        if (!endless_mode && room_index >= total_rooms) {
             phase = RunPhase::Victory;
             return;
         }
@@ -1378,7 +1514,7 @@ private:
         for (size_t i = 0; i < 3; ++i) {
             draft_choices[i] = kBoonPool[(base + i * 3) % kBoonPool.size()];
         }
-        if (room_index == 5 || room_index == 10) {
+        if (room_index % 5 == 0) {
             phase = RunPhase::ShrineShop;
             return;
         }
