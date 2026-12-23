@@ -282,6 +282,10 @@ int main(int, char**) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
                         flush_save();
                     }
+                    if (ev.key.keysym.sym == SDLK_k) {
+                        meta_save.equipped_keepsake = (meta_save.equipped_keepsake + 1) % static_cast<int>(chamberborn::KeepsakeId::Count);
+                        flush_save();
+                    }
                     if (ev.key.keysym.sym == SDLK_1) {
                         if (chamberborn::buy_foundry_upgrade(meta_save, 0)) flush_save();
                     }
@@ -345,6 +349,10 @@ int main(int, char**) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
                         flush_save();
                     }
+                    if (ev.key.keysym.sym == SDLK_k) {
+                        meta_save.equipped_keepsake = (meta_save.equipped_keepsake + 1) % static_cast<int>(chamberborn::KeepsakeId::Count);
+                        flush_save();
+                    }
                     if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
                         run_recorded = false;
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
@@ -370,6 +378,10 @@ int main(int, char**) {
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                        meta_save.equipped_keepsake = (meta_save.equipped_keepsake + 1) % static_cast<int>(chamberborn::KeepsakeId::Count);
                         flush_save();
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
@@ -438,6 +450,10 @@ int main(int, char**) {
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
+                        flush_save();
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                        meta_save.equipped_keepsake = (meta_save.equipped_keepsake + 1) % static_cast<int>(chamberborn::KeepsakeId::Count);
                         flush_save();
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
@@ -573,18 +589,23 @@ int main(int, char**) {
             draw_text(renderer, hbuf, 140, 242, 2, {160, 240, 200, 255});
 
             std::snprintf(hbuf, sizeof(hbuf), "[H/DPAD-UP] PACT OF CALIBER HEAT: %d / 5", meta_save.heat_level);
-            draw_text(renderer, hbuf, 120, 278, 2, {255, 140, 90, 255});
+            draw_text(renderer, hbuf, 120, 272, 2, {255, 140, 90, 255});
 
-            draw_text(renderer, "FOUNDRY UPGRADES:", 120, 322, 2, {220, 190, 120, 255});
+            auto ks_id = static_cast<chamberborn::KeepsakeId>(
+                std::clamp(meta_save.equipped_keepsake, 0, static_cast<int>(chamberborn::KeepsakeId::Count) - 1));
+            std::snprintf(hbuf, sizeof(hbuf), "[K/DPAD-DN] KEEPSAKE: %s", chamberborn::get_keepsake_name(ks_id));
+            draw_text(renderer, hbuf, 120, 300, 2, {255, 215, 95, 255});
+
+            draw_text(renderer, "FOUNDRY UPGRADES:", 120, 338, 2, {220, 190, 120, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[1/X] VITALITY (%d/3) +15 MAX HP - %d CASINGS",
                           meta_save.vitality_rank, chamberborn::upgrade_cost(0, meta_save.vitality_rank));
-            draw_text(renderer, hbuf, 140, 355, 2, {130, 255, 170, 255});
+            draw_text(renderer, hbuf, 140, 368, 2, {130, 255, 170, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[2/B] PLATING  (%d/2) +1 ARMOR  - %d CASINGS",
                           meta_save.armor_rank, chamberborn::upgrade_cost(1, meta_save.armor_rank));
-            draw_text(renderer, hbuf, 140, 388, 2, {130, 220, 255, 255});
+            draw_text(renderer, hbuf, 140, 398, 2, {130, 220, 255, 255});
             std::snprintf(hbuf, sizeof(hbuf), "[3/RB] RESONATOR (%d/2) +1 BLANK  - %d CASINGS",
                           meta_save.blank_rank, chamberborn::upgrade_cost(2, meta_save.blank_rank));
-            draw_text(renderer, hbuf, 140, 421, 2, {210, 170, 255, 255});
+            draw_text(renderer, hbuf, 140, 428, 2, {210, 170, 255, 255});
 
             draw_text(renderer, "PRESS [ENTER / A / START] TO DESCEND", 210, 495, 2, {255, 220, 110, 255});
             SDL_RenderPresent(renderer);
@@ -738,6 +759,13 @@ int main(int, char**) {
             else if (e.poison_timer > 0.0f) ec = {110, 220, 90, 255};
             else if (e.burn_timer > 0.0f) ec = {255, 130, 45, 255};
 
+            if (e.is_elite) {
+                SDL_SetRenderDrawColor(renderer, 255, 215, 70, 255);
+                draw_ring(renderer, x_off + static_cast<int>(e.x), y_off + static_cast<int>(e.y),
+                          static_cast<int>(e.radius) + 4);
+                draw_ring(renderer, x_off + static_cast<int>(e.x), y_off + static_cast<int>(e.y),
+                          static_cast<int>(e.radius) + 6);
+            }
             SDL_SetRenderDrawColor(renderer, ec.r, ec.g, ec.b, ec.a);
             draw_circle(renderer, x_off + static_cast<int>(e.x), y_off + static_cast<int>(e.y),
                         static_cast<int>(e.radius));
@@ -865,11 +893,47 @@ int main(int, char**) {
             draw_text(renderer, "[1/A] REPAIR PLATING (+35 HP, +1 ARMOR) - 15 CASINGS", 160, 225, 2, {130, 255, 170, 255});
             draw_text(renderer, "[2/X] SOUL RESONATOR (+2 BLANKS) - 12 CASINGS", 160, 285, 2, {130, 220, 255, 255});
             draw_text(renderer, "[3/B] CLAIM PATRON BOON & DESCEND (FREE)", 160, 345, 2, {255, 210, 120, 255});
-        } else if (world.phase == chamberborn::RunPhase::Victory) {
-            draw_text(renderer, "VICTORY! VAULT CLEARED!", 310, 255, 2, {120, 255, 160, 255});
-            draw_text(renderer, "[ENTER/A] ENDLESS CHAOS SPIRE (R16+)  [R/X] RETRY  [TAB/Y] HUB", 70, 295, 2, {255, 220, 120, 255});
-        } else if (world.phase == chamberborn::RunPhase::GameOver) {
-            draw_text(renderer, "SLAIN IN THE ARMORY (ENTER/A:RETRY  TAB/Y:HUB)", 150, 290, 2, {255, 100, 100, 255});
+        } else if (world.phase == chamberborn::RunPhase::Victory ||
+                   world.phase == chamberborn::RunPhase::GameOver) {
+            bool vic = (world.phase == chamberborn::RunPhase::Victory);
+            SDL_SetRenderDrawColor(renderer, 12, 10, 20, 230);
+            SDL_Rect ov{110, 125, 740, 350};
+            SDL_RenderFillRect(renderer, &ov);
+            SDL_SetRenderDrawColor(renderer, vic ? 120 : 235, vic ? 255 : 95, vic ? 160 : 95, 255);
+            SDL_RenderDrawRect(renderer, &ov);
+
+            draw_text(renderer, vic ? "VICTORY! VAULT CLEARED!" : "SLAIN IN THE ARMORY",
+                      vic ? 295 : 325, 145, 2,
+                      vic ? SDL_Color{120, 255, 160, 255} : SDL_Color{255, 105, 105, 255});
+
+            int total_sec = static_cast<int>(world.run_time_sec);
+            std::snprintf(buf, sizeof(buf), "ROOM %d/%d%s   TIME %02d:%02d   CASINGS +%d",
+                          world.room_index, world.total_rooms,
+                          world.endless_mode ? " (ENDLESS)" : "",
+                          total_sec / 60, total_sec % 60, world.casings_earned);
+            draw_text(renderer, buf, 145, 195, 2, {245, 220, 140, 255});
+
+            std::snprintf(buf, sizeof(buf), "KILLS: %d (%d ELITES)   DAMAGE: %d",
+                          world.kills, world.elites_slain, static_cast<int>(world.damage_dealt));
+            draw_text(renderer, buf, 145, 235, 2, {180, 230, 255, 255});
+
+            std::snprintf(buf, sizeof(buf), "RELOADS:%d  REFLECT:%d  ARCS:%d  TABLES:%d",
+                          world.active_reloads, world.reflected_count,
+                          world.lightning_arcs, world.flipped_tables);
+            draw_text(renderer, buf, 145, 275, 2, {160, 240, 200, 255});
+
+            std::snprintf(buf, sizeof(buf), "KEEPSAKE: %s",
+                          chamberborn::get_keepsake_name(world.player.keepsake));
+            draw_text(renderer, buf, 145, 315, 2, {255, 215, 95, 255});
+
+            if (vic) {
+                draw_text(renderer, "[ENTER/A] ENDLESS SPIRE (R16+)  [R/X] RETRY  [TAB/Y] HUB",
+                          125, 395, 2, {255, 220, 120, 255});
+            } else {
+                std::snprintf(buf, sizeof(buf), "[ENTER/A] RETRY  [H/DPAD-UP] HEAT:%d  [TAB/Y] HUB",
+                              meta_save.heat_level);
+                draw_text(renderer, buf, 145, 395, 2, {255, 220, 120, 255});
+            }
         }
 
         SDL_RenderPresent(renderer);
