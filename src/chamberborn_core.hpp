@@ -96,6 +96,29 @@ enum class AspectId : uint8_t {
     Awakened = 1
 };
 
+enum class KeepsakeId : uint8_t {
+    None = 0,
+    CharredCoin,
+    VenomVial,
+    StormCapacitor,
+    AegisShard,
+    HourglassGear,
+    Count
+};
+
+inline const char* get_keepsake_name(KeepsakeId k) {
+    switch (k) {
+        case KeepsakeId::None: return "NONE";
+        case KeepsakeId::CharredCoin: return "CHARRED COIN (+20% DMG)";
+        case KeepsakeId::VenomVial: return "VENOM VIAL (+35% DOT)";
+        case KeepsakeId::StormCapacitor: return "STORM CAPACITOR (-25% RELOAD)";
+        case KeepsakeId::AegisShard: return "AEGIS SHARD (+1 ARM +25% REFLECT)";
+        case KeepsakeId::HourglassGear: return "HOURGLASS GEAR (+20% DODGE)";
+        case KeepsakeId::Count: break;
+    }
+    return "NONE";
+}
+
 inline const char* get_aspect_name(WeaponId id, AspectId aspect) {
     if (aspect == AspectId::Standard) return "STOCK";
     switch (id) {
@@ -179,6 +202,7 @@ struct Enemy {
     float stasis_timer = 0.0f;
     float aim_angle = 0.0f;
     bool phase2 = false;
+    bool is_elite = false;
 };
 
 enum class TableState : uint8_t {
@@ -218,6 +242,7 @@ struct MetaSaveData {
     uint32_t unlocked_weapons_mask = 0x3Fu;
     uint32_t unlocked_aspects_mask = 0u;
     uint32_t selected_aspects_mask = 0u;
+    int equipped_keepsake = 0;
 };
 
 inline bool is_aspect_unlocked(const MetaSaveData& data, WeaponId id) {
@@ -286,7 +311,8 @@ inline std::string serialize_save(const MetaSaveData& data) {
         << "blank_rank=" << data.blank_rank << "\n"
         << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n"
         << "unlocked_aspects_mask=" << data.unlocked_aspects_mask << "\n"
-        << "selected_aspects_mask=" << data.selected_aspects_mask << "\n";
+        << "selected_aspects_mask=" << data.selected_aspects_mask << "\n"
+        << "equipped_keepsake=" << data.equipped_keepsake << "\n";
     return out.str();
 }
 
@@ -315,6 +341,7 @@ inline bool deserialize_save(const std::string& text, MetaSaveData& out) {
             else if (key == "unlocked_weapons_mask") { out.unlocked_weapons_mask = static_cast<uint32_t>(std::max(1, iv)); any = true; }
             else if (key == "unlocked_aspects_mask") { out.unlocked_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
             else if (key == "selected_aspects_mask") { out.selected_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
+            else if (key == "equipped_keepsake") { out.equipped_keepsake = std::clamp(iv, 0, static_cast<int>(KeepsakeId::Count) - 1); any = true; }
         } catch (...) {
             continue;
         }
@@ -369,6 +396,7 @@ struct Player {
     int active_slot = 0;
     WeaponState slots[2]{};
     PatronId boons[4]{PatronId::None, PatronId::None, PatronId::None, PatronId::None};
+    KeepsakeId keepsake = KeepsakeId::None;
 };
 
 struct HazardPool {
@@ -418,12 +446,15 @@ public:
     bool endless_mode = false;
     int heat_level = 0;
     int kills = 0;
+    int elites_slain = 0;
     int urns_broken = 0;
     int casings_earned = 0;
     int reflected_count = 0;
     int active_reloads = 0;
     int lightning_arcs = 0;
     int flipped_tables = 0;
+    float run_time_sec = 0.0f;
+    float damage_dealt = 0.0f;
     float blank_flash_timer = 0.0f;
     float shake_timer = 0.0f;
     float shake_intensity = 0.0f;
@@ -453,12 +484,15 @@ public:
         endless_mode = false;
         heat_level = std::clamp(heat, 0, 5);
         kills = 0;
+        elites_slain = 0;
         urns_broken = 0;
         casings_earned = 0;
         reflected_count = 0;
         active_reloads = 0;
         lightning_arcs = 0;
         flipped_tables = 0;
+        run_time_sec = 0.0f;
+        damage_dealt = 0.0f;
         blank_flash_timer = 0.0f;
         shake_timer = 0.0f;
         shake_intensity = 0.0f;
@@ -481,7 +515,8 @@ public:
     void apply_meta_upgrades(const MetaSaveData& meta) {
         player.max_hp = 100 + meta.vitality_rank * 15;
         player.hp = player.max_hp;
-        player.armor = 1 + meta.armor_rank;
+        player.keepsake = static_cast<KeepsakeId>(std::clamp(meta.equipped_keepsake, 0, static_cast<int>(KeepsakeId::Count) - 1));
+        player.armor = 1 + meta.armor_rank + (player.keepsake == KeepsakeId::AegisShard ? 1 : 0);
         player.blanks = 2 + meta.blank_rank;
         for (int i = 0; i < 2; ++i) {
             player.slots[i].aspect = is_aspect_selected(meta, player.slots[i].id)
@@ -582,6 +617,7 @@ public:
         if (blank_flash_timer > 0.0f) blank_flash_timer = std::max(0.0f, blank_flash_timer - dt);
         if (shake_timer > 0.0f) shake_timer = std::max(0.0f, shake_timer - dt);
         if (phase != RunPhase::Combat) return;
+        run_time_sec += dt;
 
         update_player(dt, in);
         update_enemies(dt);
@@ -687,7 +723,7 @@ private:
         }
     }
 
-    void spawn_enemy(EnemyKind kind, float x, float y) {
+    void spawn_enemy(EnemyKind kind, float x, float y, bool elite = false) {
         for (auto& e : enemies) {
             if (!e.active) {
                 e.active = true;
@@ -700,6 +736,7 @@ private:
                 e.poison_timer = 0.0f;
                 e.stasis_timer = 0.0f;
                 e.phase2 = false;
+                e.is_elite = elite;
                 e.special_timer = 0.0f;
                 switch (kind) {
                     case EnemyKind::ShellKin:
@@ -761,6 +798,10 @@ private:
                         break;
                 }
                 e.max_hp *= (1.0f + 0.12f * static_cast<float>(heat_level));
+                if (e.is_elite) {
+                    e.max_hp *= 1.6f;
+                    e.fire_timer *= 0.82f;
+                }
                 e.hp = e.max_hp;
                 return;
             }
@@ -849,7 +890,8 @@ private:
                 else if (roll == 2) kind = EnemyKind::BouncerCog;
                 else if (roll == 3 && cycle_room >= 2) kind = EnemyKind::SniperLantern;
             }
-            spawn_enemy(kind, x, y);
+            bool elite = (room >= 3 && (i % 3 == 0));
+            spawn_enemy(kind, x, y, elite);
         }
         if (room > 15) {
             float scale = 1.0f + 0.10f * static_cast<float>(room - 15);
@@ -919,8 +961,8 @@ private:
             if (std::abs(in.move_x) < 0.1f && std::abs(in.move_y) < 0.1f) {
                 dir = {std::cos(player.aim_angle), std::sin(player.aim_angle)};
             }
-            player.dodge_timer = 0.26f;
-            player.dodge_cooldown = 0.42f;
+            player.dodge_timer = (player.keepsake == KeepsakeId::HourglassGear) ? 0.312f : 0.26f;
+            player.dodge_cooldown = (player.keepsake == KeepsakeId::HourglassGear) ? 0.336f : 0.42f;
             player.dodge_vx = dir.x * 460.0f;
             player.dodge_vy = dir.y * 460.0f;
             player.dodge_refunded_this_roll = false;
@@ -955,7 +997,7 @@ private:
                             b.burning = has_duo_molten_mirror();
                             b.vx = -b.vx * 1.5f;
                             b.vy = -b.vy * 1.5f;
-                            b.damage = 28.0f;
+                            b.damage = (player.keepsake == KeepsakeId::AegisShard) ? 35.0f : 28.0f;
                             reflected_count++;
                             events.sfx_deflect = true;
                         }
@@ -1022,7 +1064,8 @@ private:
 
         if (w.reloading) {
             w.reload_timer -= dt;
-            float progress = 1.0f - (w.reload_timer / spec.reload_time);
+            float reload_total = spec.reload_time * (player.keepsake == KeepsakeId::StormCapacitor ? 0.75f : 1.0f);
+            float progress = 1.0f - (w.reload_timer / reload_total);
             if (in.bash_or_reload_pressed && !w.active_reload_attempted) {
                 w.active_reload_attempted = true;
                 if (progress >= 0.45f && progress <= 0.78f) {
@@ -1059,7 +1102,7 @@ private:
                     b.burning = has_duo_molten_mirror();
                     b.vx = std::cos(player.aim_angle) * 520.0f;
                     b.vy = std::sin(player.aim_angle) * 520.0f;
-                    b.damage = 28.0f;
+                    b.damage = (player.keepsake == KeepsakeId::AegisShard) ? 35.0f : 28.0f;
                     reflected_count++;
                     events.sfx_deflect = true;
                     add_shake(0.08f, 3.0f);
@@ -1088,9 +1131,10 @@ private:
 
         // Firing (RT)
         if (in.fire_held && !w.reloading && w.fire_timer <= 0.0f) {
+            float reload_total = spec.reload_time * (player.keepsake == KeepsakeId::StormCapacitor ? 0.75f : 1.0f);
             if (w.ammo <= 0) {
                 w.reloading = true;
-                w.reload_timer = spec.reload_time;
+                w.reload_timer = reload_total;
                 w.active_reload_attempted = false;
             } else {
                 bool is_last_shot = (w.ammo == 1);
@@ -1099,7 +1143,7 @@ private:
                 events.sfx_shoot = true;
                 add_shake(0.05f, 1.8f);
 
-                float dmg = spec.base_damage;
+                float dmg = spec.base_damage * (player.keepsake == KeepsakeId::CharredCoin ? 1.20f : 1.0f);
                 int pellets = spec.pellets;
                 float spread = spec.spread_rad;
                 float spd = spec.projectile_speed;
@@ -1156,7 +1200,7 @@ private:
 
                 if (w.ammo == 0) {
                     w.reloading = true;
-                    w.reload_timer = spec.reload_time;
+                    w.reload_timer = reload_total;
                     w.active_reload_attempted = false;
                 }
             }
@@ -1180,11 +1224,13 @@ private:
 
     void damage_enemy(Enemy& e, float dmg) {
         if (!e.active) return;
+        damage_dealt += std::min(dmg, std::max(0.0f, e.hp));
         e.hp -= dmg;
         if (e.hp <= 0.0f) {
             e.active = false;
             kills++;
-            casings_earned += 2 + heat_level;
+            if (e.is_elite) elites_slain++;
+            casings_earned += 2 + heat_level + (e.is_elite ? 4 : 0);
             if (e.kind == EnemyKind::FuseImp) {
                 for (int i = 0; i < 6; ++i) {
                     float a = (2.0f * kPi * static_cast<float>(i)) / 6.0f;
@@ -1203,12 +1249,14 @@ private:
             if (e.burn_timer > 0.0f) {
                 e.burn_timer = std::max(0.0f, e.burn_timer - dt);
                 float burn_dps = (e.stasis_timer > 0.0f && has_duo_chrono_forge()) ? 28.0f : 14.0f;
+                if (player.keepsake == KeepsakeId::VenomVial) burn_dps *= 1.35f;
                 damage_enemy(e, burn_dps * dt);
                 if (!e.active) continue;
             }
             if (e.poison_timer > 0.0f) {
                 e.poison_timer = std::max(0.0f, e.poison_timer - dt);
-                damage_enemy(e, 16.0f * dt);
+                float poison_dps = (player.keepsake == KeepsakeId::VenomVial) ? (16.0f * 1.35f) : 16.0f;
+                damage_enemy(e, poison_dps * dt);
                 if (!e.active) continue;
             }
             if (e.stasis_timer > 0.0f) {

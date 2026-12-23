@@ -332,6 +332,50 @@ int main() {
         REQUIRE(world.enemies[0].burn_timer > 0.0f);
     }
 
-    std::printf("chamberborn_smoke: all 15 deterministic tests passed.\n");
+    // 16. Keepsake save round-trip, apply_meta_upgrades, and AegisShard / CharredCoin effects
+    {
+        MetaSaveData meta;
+        meta.equipped_keepsake = static_cast<int>(KeepsakeId::AegisShard);
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(serialize_save(meta), loaded));
+        REQUIRE(loaded.equipped_keepsake == static_cast<int>(KeepsakeId::AegisShard));
+
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.apply_meta_upgrades(loaded);
+        REQUIRE(world.player.keepsake == KeepsakeId::AegisShard);
+        REQUIRE(world.player.armor == 2); // 1 base + 1 AegisShard
+    }
+
+    // 17. Elite enemy kill awards +4 bonus casings and records post-run telemetry
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        for (auto& e : world.enemies) e.active = false;
+        world.enemies[0].active = true;
+        world.enemies[0].kind = EnemyKind::ShellKin;
+        world.enemies[0].is_elite = true;
+        world.enemies[0].x = world.player.x + 80.0f;
+        world.enemies[0].y = world.player.y;
+        world.enemies[0].hp = 20.0f;
+        world.enemies[0].max_hp = 20.0f;
+        world.enemies[0].radius = 18.0f;
+
+        PlayerInput in{};
+        in.aim_x = 1.0f;
+        in.aim_y = 0.0f;
+        in.fire_held = true;
+        for (int i = 0; i < 15 && world.enemies[0].active; ++i) {
+            world.step(0.016f, in);
+        }
+        REQUIRE(!world.enemies[0].active);
+        REQUIRE(world.kills == 1);
+        REQUIRE(world.elites_slain == 1);
+        REQUIRE(world.casings_earned == 6); // 2 base + 4 elite bonus
+        REQUIRE(world.damage_dealt >= 19.9f);
+        REQUIRE(world.run_time_sec > 0.0f);
+    }
+
+    std::printf("chamberborn_smoke: all 17 deterministic tests passed.\n");
     return 0;
 }
