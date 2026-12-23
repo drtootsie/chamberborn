@@ -34,6 +34,7 @@ jobs:
           ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: chamberborn-linux
           path: build/chamberborn
 
@@ -50,6 +51,7 @@ jobs:
           ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: chamberborn-linux-arm64
           path: build/chamberborn
 
@@ -71,6 +73,7 @@ jobs:
           Copy-Item C:\sdl2\SDL2-2.30.10\lib\x64\SDL2.dll build\Release\
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: chamberborn-windows
           path: build/Release/
 
@@ -111,5 +114,6 @@ jobs:
           & $makeappx pack /d staging /p chamberborn.appx /o
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: chamberborn-xbox-uwp
           path: chamberborn.appx
