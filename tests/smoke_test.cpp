@@ -376,6 +376,32 @@ int main() {
         REQUIRE(world.run_time_sec > 0.0f);
     }
 
-    std::printf("chamberborn_smoke: all 17 deterministic tests passed.\n");
+    // 18. Settings persistence, screen-shake toggle, and aim-assist toggle
+    {
+        MetaSaveData save;
+        save.sfx_volume = 50;
+        save.bgm_volume = 30;
+        save.screen_shake = false;
+        save.aim_assist = false;
+        save.fullscreen = true;
+        std::string txt = serialize_save(save);
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(txt, loaded));
+        REQUIRE(loaded.sfx_volume == 50);
+        REQUIRE(loaded.bgm_volume == 30);
+        REQUIRE(!loaded.screen_shake);
+        REQUIRE(!loaded.aim_assist);
+        REQUIRE(loaded.fullscreen);
+
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.apply_meta_upgrades(loaded);
+        PlayerInput in{};
+        in.blank_pressed = true;
+        world.step(0.016f, in);
+        REQUIRE(world.shake_timer == 0.0f);
+    }
+
+    std::printf("chamberborn_smoke: all 18 deterministic tests passed.\n");
     return 0;
 }
