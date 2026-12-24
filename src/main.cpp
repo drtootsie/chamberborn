@@ -174,6 +174,47 @@ public:
         }
         SDL_QueueAudio(dev, buf.data(), static_cast<uint32_t>(buf.size() * sizeof(int16_t)));
     }
+
+    float bgm_phase = 0.0f;
+    int bgm_step = 0;
+
+    void update_bgm(int mode, bool paused_now) {
+        if (dev == 0 || bgm_gain <= 0.01f) return;
+        const uint32_t target_bytes = static_cast<uint32_t>(sample_rate / 6) * sizeof(int16_t); // ~166ms
+        if (SDL_GetQueuedAudioSize(dev) >= target_bytes) return;
+
+        static const float hub_notes[8] = {146.83f, 174.61f, 220.00f, 261.63f, 220.00f, 174.61f, 196.00f, 164.81f};
+        static const float combat_notes[8] = {110.00f, 130.81f, 164.81f, 146.83f, 110.00f, 164.81f, 196.00f, 155.56f};
+        static const float boss_notes[8] = {98.00f, 116.54f, 146.83f, 196.00f, 110.00f, 155.56f, 185.00f, 220.00f};
+
+        const float* seq = (mode == 0) ? hub_notes : (mode == 2 ? boss_notes : combat_notes);
+        float note_freq = seq[bgm_step % 8];
+        bgm_step = (bgm_step + 1) % 8;
+
+        int n = sample_rate / 8; // 125ms step
+        std::vector<int16_t> buf(static_cast<size_t>(n));
+        float vol = bgm_gain * (paused_now ? 0.03f : 0.08f);
+        for (int i = 0; i < n; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(n);
+            float env = (1.0f - t * 0.65f);
+            bgm_phase += 2.0f * chamberborn::kPi * note_freq / static_cast<float>(sample_rate);
+            if (bgm_phase > 2.0f * chamberborn::kPi) bgm_phase -= 2.0f * chamberborn::kPi;
+            float sig = std::sin(bgm_phase) * 0.7f + std::sin(bgm_phase * 2.0f) * 0.3f;
+            buf[static_cast<size_t>(i)] = static_cast<int16_t>(sig * env * vol * 32767.0f);
+        }
+        SDL_QueueAudio(dev, buf.data(), static_cast<uint32_t>(buf.size() * sizeof(int16_t)));
+    }
+};
+
+struct VfxParticle {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float life = 0.0f;
+    float max_life = 0.25f;
+    SDL_Color col{255, 220, 120, 255};
 };
 
 enum class ScreenState : uint8_t {
@@ -280,6 +321,19 @@ int main(int, char**) {
     bool prev_blank = false;
     bool prev_swap = false;
     bool prev_interact = false;
+    std::array<VfxParticle, 64> particles{};
+    auto spawn_vfx = [&](float x, float y, float vx, float vy, float life, SDL_Color col) {
+        for (auto& p : particles) {
+            if (!p.active) {
+                p.active = true;
+                p.x = x; p.y = y;
+                p.vx = vx; p.vy = vy;
+                p.life = life; p.max_life = life;
+                p.col = col;
+                return;
+            }
+        }
+    };
 
     while (running) {
         uint32_t now = SDL_GetTicks();
@@ -655,14 +709,49 @@ int main(int, char**) {
             flush_save();
         }
 
-        // Trigger Procedural SFX
-        if (world.events.sfx_shoot) audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
+        // Trigger Procedural SFX & VFX
+        if (world.events.sfx_shoot) {
+            audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
+            float ca = std::cos(world.player.aim_angle);
+            float sa = std::sin(world.player.aim_angle);
+            spawn_vfx(world.player.x + ca * 18.0f, world.player.y + sa * 18.0f, ca * 140.0f, sa * 140.0f, 0.10f, {255, 235, 130, 255});
+            spawn_vfx(world.player.x, world.player.y, -sa * 70.0f, ca * 70.0f + 40.0f, 0.28f, {215, 175, 75, 255});
+        }
         if (world.events.sfx_reload_ok) audio.play_tone(660.0f, 1120.0f, 0.10f, 0.18f, false);
-        if (world.events.sfx_deflect) audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+        if (world.events.sfx_deflect) {
+            audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+            for (int i = 0; i < 6; ++i) {
+                float a = world.player.aim_angle + (static_cast<float>(i) - 2.5f) * 0.35f;
+                spawn_vfx(world.player.x + std::cos(a) * 20.0f, world.player.y + std::sin(a) * 20.0f,
+                          std::cos(a) * 210.0f, std::sin(a) * 210.0f, 0.18f, {130, 245, 255, 255});
+            }
+        }
         if (world.events.sfx_blank) audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
         if (world.events.sfx_table_flip) audio.play_tone(160.0f, 80.0f, 0.09f, 0.18f, true);
         if (world.events.sfx_hurt) audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
         if (world.events.sfx_urn_break) audio.play_tone(420.0f, 210.0f, 0.07f, 0.15f, true);
+
+        int bgm_mode = 0;
+        if (screen == ScreenState::Playing) {
+            bgm_mode = 1;
+            for (const auto& e : world.enemies) {
+                if (e.active && (e.kind == chamberborn::EnemyKind::GrandCaliberBoss ||
+                                 e.kind == chamberborn::EnemyKind::FurnaceWardenBoss ||
+                                 e.kind == chamberborn::EnemyKind::ChronosAutomatonBoss)) {
+                    bgm_mode = 2;
+                    break;
+                }
+            }
+        }
+        audio.update_bgm(bgm_mode, paused);
+
+        for (auto& p : particles) {
+            if (!p.active) continue;
+            p.life -= dt;
+            if (p.life <= 0.0f) { p.active = false; continue; }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+        }
 
         int shake_x = 0;
         int shake_y = 0;
@@ -913,6 +1002,7 @@ int main(int, char**) {
             if (e.kind == chamberborn::EnemyKind::SniperLantern) ec = {200, 60, 190, 255};
             if (e.kind == chamberborn::EnemyKind::GrandCaliberBoss) ec = {240, 190, 60, 255};
             if (e.kind == chamberborn::EnemyKind::CrucibleBrute) ec = {195, 85, 40, 255};
+            if (e.hit_flash > 0.0f) ec = {255, 250, 210, 255};
             if (e.kind == chamberborn::EnemyKind::FuseImp) ec = {255, 200, 65, 255};
             if (e.kind == chamberborn::EnemyKind::FurnaceWardenBoss) ec = {255, 95, 35, 255};
             if (e.kind == chamberborn::EnemyKind::PendulumKnight) ec = {120, 175, 235, 255};
@@ -1003,6 +1093,14 @@ int main(int, char**) {
             }
             draw_circle(renderer, x_off + static_cast<int>(b.x), y_off + static_cast<int>(b.y),
                         static_cast<int>(b.radius));
+        }
+
+        // VFX Particles
+        for (const auto& p : particles) {
+            if (!p.active) continue;
+            SDL_SetRenderDrawColor(renderer, p.col.r, p.col.g, p.col.b, 255);
+            SDL_Rect pr{x_off + static_cast<int>(p.x) - 2, y_off + static_cast<int>(p.y) - 2, 4, 4};
+            SDL_RenderFillRect(renderer, &pr);
         }
 
         // Boss Health Bar (top of arena)

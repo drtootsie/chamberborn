@@ -402,6 +402,37 @@ int main() {
         REQUIRE(world.shake_timer == 0.0f);
     }
 
-    std::printf("chamberborn_smoke: all 18 deterministic tests passed.\n");
+    // 19. Hit-stop freeze on blank & hit-flash on enemy damage
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        for (auto& e : world.enemies) e.active = false;
+        world.enemies[0].active = true;
+        world.enemies[0].kind = EnemyKind::ShellKin;
+        world.enemies[0].is_elite = true;
+        world.enemies[0].x = world.player.x + 70.0f;
+        world.enemies[0].y = world.player.y;
+        world.enemies[0].hp = 100.0f;
+        world.enemies[0].max_hp = 100.0f;
+        world.enemies[0].radius = 18.0f;
+
+        PlayerInput in{};
+        in.blank_pressed = true;
+        world.step(0.016f, in);
+        REQUIRE(world.hit_stop_timer > 0.0f);
+
+        // Fire at enemy to trigger hit_flash
+        world.hit_stop_timer = 0.0f;
+        in = PlayerInput{};
+        in.aim_x = 1.0f;
+        in.aim_y = 0.0f;
+        in.fire_held = true;
+        for (int i = 0; i < 12 && world.enemies[0].hit_flash <= 0.0f; ++i) {
+            world.step(0.016f, in);
+        }
+        REQUIRE(world.enemies[0].hit_flash > 0.0f);
+    }
+
+    std::printf("chamberborn_smoke: all 19 deterministic tests passed.\n");
     return 0;
 }

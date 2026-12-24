@@ -201,6 +201,7 @@ struct Enemy {
     float poison_timer = 0.0f;
     float stasis_timer = 0.0f;
     float aim_angle = 0.0f;
+    float hit_flash = 0.0f;
     bool phase2 = false;
     bool is_elite = false;
 };
@@ -473,6 +474,7 @@ public:
     float blank_flash_timer = 0.0f;
     float shake_timer = 0.0f;
     float shake_intensity = 0.0f;
+    float hit_stop_timer = 0.0f;
     bool screen_shake_enabled = true;
     bool aim_assist_enabled = true;
     uint32_t rng_state = 0xC4A3B317u;
@@ -513,6 +515,7 @@ public:
         blank_flash_timer = 0.0f;
         shake_timer = 0.0f;
         shake_intensity = 0.0f;
+        hit_stop_timer = 0.0f;
         events = FrameEvents{};
         spawn_room(room_index);
     }
@@ -636,6 +639,10 @@ public:
         if (blank_flash_timer > 0.0f) blank_flash_timer = std::max(0.0f, blank_flash_timer - dt);
         if (shake_timer > 0.0f) shake_timer = std::max(0.0f, shake_timer - dt);
         if (phase != RunPhase::Combat) return;
+        if (hit_stop_timer > 0.0f) {
+            hit_stop_timer = std::max(0.0f, hit_stop_timer - dt);
+            return;
+        }
         run_time_sec += dt;
 
         update_player(dt, in);
@@ -1062,6 +1069,7 @@ private:
             blank_flash_timer = 0.28f;
             events.sfx_blank = true;
             add_shake(0.22f, 7.0f);
+            hit_stop_timer = std::max(hit_stop_timer, 0.038f);
             for (auto& b : bullets) {
                 if (b.active && !b.from_player) {
                     if (has_boon(BoonSlot::SoulBlank, PatronId::Aegis9)) {
@@ -1145,6 +1153,7 @@ private:
                     reflected_count++;
                     events.sfx_deflect = true;
                     add_shake(0.08f, 3.0f);
+                    hit_stop_timer = std::max(hit_stop_timer, 0.032f);
                 }
             }
             float bash_r = has_duo_volt_venom() ? 60.0f : 36.0f;
@@ -1265,10 +1274,16 @@ private:
         if (!e.active) return;
         damage_dealt += std::min(dmg, std::max(0.0f, e.hp));
         e.hp -= dmg;
+        e.hit_flash = 0.09f;
         if (e.hp <= 0.0f) {
             e.active = false;
             kills++;
             if (e.is_elite) elites_slain++;
+            if (e.is_elite || e.kind == EnemyKind::GrandCaliberBoss ||
+                e.kind == EnemyKind::FurnaceWardenBoss ||
+                e.kind == EnemyKind::ChronosAutomatonBoss) {
+                hit_stop_timer = std::max(hit_stop_timer, 0.045f);
+            }
             casings_earned += 2 + heat_level + (e.is_elite ? 4 : 0);
             if (e.kind == EnemyKind::FuseImp) {
                 for (int i = 0; i < 6; ++i) {
@@ -1284,6 +1299,7 @@ private:
     void update_enemies(float dt) {
         for (auto& e : enemies) {
             if (!e.active) continue;
+            if (e.hit_flash > 0.0f) e.hit_flash = std::max(0.0f, e.hit_flash - dt);
 
             if (e.burn_timer > 0.0f) {
                 e.burn_timer = std::max(0.0f, e.burn_timer - dt);
