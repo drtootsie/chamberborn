@@ -376,6 +376,86 @@ int main() {
         REQUIRE(world.run_time_sec > 0.0f);
     }
 
-    std::printf("chamberborn_smoke: all 17 deterministic tests passed.\n");
+    // 18. Settings persistence, screen-shake toggle, and aim-assist toggle
+    {
+        MetaSaveData save;
+        save.sfx_volume = 50;
+        save.bgm_volume = 30;
+        save.screen_shake = false;
+        save.aim_assist = false;
+        save.fullscreen = true;
+        std::string txt = serialize_save(save);
+        MetaSaveData loaded;
+        REQUIRE(deserialize_save(txt, loaded));
+        REQUIRE(loaded.sfx_volume == 50);
+        REQUIRE(loaded.bgm_volume == 30);
+        REQUIRE(!loaded.screen_shake);
+        REQUIRE(!loaded.aim_assist);
+        REQUIRE(loaded.fullscreen);
+
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.apply_meta_upgrades(loaded);
+        PlayerInput in{};
+        in.blank_pressed = true;
+        world.step(0.016f, in);
+        REQUIRE(world.shake_timer == 0.0f);
+    }
+
+    // 19. Hit-stop freeze on blank & hit-flash on enemy damage
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        for (auto& e : world.enemies) e.active = false;
+        world.enemies[0].active = true;
+        world.enemies[0].kind = EnemyKind::ShellKin;
+        world.enemies[0].is_elite = true;
+        world.enemies[0].x = world.player.x + 70.0f;
+        world.enemies[0].y = world.player.y;
+        world.enemies[0].hp = 100.0f;
+        world.enemies[0].max_hp = 100.0f;
+        world.enemies[0].radius = 18.0f;
+
+        PlayerInput in{};
+        in.blank_pressed = true;
+        world.step(0.016f, in);
+        REQUIRE(world.hit_stop_timer > 0.0f);
+
+        // Fire at enemy to trigger hit_flash
+        world.hit_stop_timer = 0.0f;
+        in = PlayerInput{};
+        in.aim_x = 1.0f;
+        in.aim_y = 0.0f;
+        in.fire_held = true;
+        for (int i = 0; i < 12 && world.enemies[0].hit_flash <= 0.0f; ++i) {
+            world.step(0.016f, in);
+        }
+        REQUIRE(world.enemies[0].hit_flash > 0.0f);
+    }
+
+    // 20. All 6 Duo Synergies & Biome 2 Foundry / Biome 3 Vault verification
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.player.boons[static_cast<size_t>(BoonSlot::DodgeRoll)] = PatronId::Miasma;
+        world.player.boons[static_cast<size_t>(BoonSlot::ActiveReload)] = PatronId::Keraunos;
+        world.player.boons[static_cast<size_t>(BoonSlot::GunBash)] = PatronId::Aegis9;
+        world.player.boons[static_cast<size_t>(BoonSlot::SoulBlank)] = PatronId::Pyre;
+        REQUIRE(world.has_duo_acid_rain());
+        REQUIRE(world.has_duo_molten_mirror());
+        REQUIRE(world.has_duo_volt_venom());
+        REQUIRE(world.has_duo_iron_tempest());
+
+        world.player.boons[static_cast<size_t>(BoonSlot::GunBash)] = PatronId::Kronik;
+        REQUIRE(world.has_duo_overclocked());
+        REQUIRE(world.has_duo_chrono_forge());
+
+        world.room_index = 6;
+        REQUIRE(world.current_biome() == BiomeId::GunpowderFoundry);
+        world.room_index = 11;
+        REQUIRE(world.current_biome() == BiomeId::ClockworkVault);
+    }
+
+    std::printf("chamberborn_smoke: all 20 deterministic tests passed.\n");
     return 0;
 }

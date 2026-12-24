@@ -129,6 +129,8 @@ class ProceduralAudio {
 public:
     SDL_AudioDeviceID dev = 0;
     int sample_rate = 44100;
+    float sfx_gain = 0.8f;
+    float bgm_gain = 0.6f;
 
     void init() {
         SDL_AudioSpec want{};
@@ -168,10 +170,58 @@ public:
                 float nz = (static_cast<float>(rng & 0xFFFFu) / 32768.0f) - 1.0f;
                 sig = sig * 0.45f + nz * 0.55f;
             }
+            buf[static_cast<size_t>(i)] = static_cast<int16_t>(sig * env * vol * sfx_gain * 32767.0f);
+        }
+        SDL_QueueAudio(dev, buf.data(), static_cast<uint32_t>(buf.size() * sizeof(int16_t)));
+    }
+
+    float bgm_phase = 0.0f;
+    int bgm_step = 0;
+
+    void update_bgm(int mode, bool paused_now) {
+        if (dev == 0 || bgm_gain <= 0.01f) return;
+        const uint32_t target_bytes = static_cast<uint32_t>(sample_rate / 6) * sizeof(int16_t); // ~166ms
+        if (SDL_GetQueuedAudioSize(dev) >= target_bytes) return;
+
+        static const float hub_notes[8] = {146.83f, 174.61f, 220.00f, 261.63f, 220.00f, 174.61f, 196.00f, 164.81f};
+        static const float combat_notes[8] = {110.00f, 130.81f, 164.81f, 146.83f, 110.00f, 164.81f, 196.00f, 155.56f};
+        static const float boss_notes[8] = {98.00f, 116.54f, 146.83f, 196.00f, 110.00f, 155.56f, 185.00f, 220.00f};
+
+        const float* seq = (mode == 0) ? hub_notes : (mode == 2 ? boss_notes : combat_notes);
+        float note_freq = seq[bgm_step % 8];
+        bgm_step = (bgm_step + 1) % 8;
+
+        int n = sample_rate / 8; // 125ms step
+        std::vector<int16_t> buf(static_cast<size_t>(n));
+        float vol = bgm_gain * (paused_now ? 0.03f : 0.08f);
+        for (int i = 0; i < n; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(n);
+            float env = (1.0f - t * 0.65f);
+            bgm_phase += 2.0f * chamberborn::kPi * note_freq / static_cast<float>(sample_rate);
+            if (bgm_phase > 2.0f * chamberborn::kPi) bgm_phase -= 2.0f * chamberborn::kPi;
+            float sig = std::sin(bgm_phase) * 0.7f + std::sin(bgm_phase * 2.0f) * 0.3f;
             buf[static_cast<size_t>(i)] = static_cast<int16_t>(sig * env * vol * 32767.0f);
         }
         SDL_QueueAudio(dev, buf.data(), static_cast<uint32_t>(buf.size() * sizeof(int16_t)));
     }
+};
+
+struct VfxParticle {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    float life = 0.0f;
+    float max_life = 0.25f;
+    SDL_Color col{255, 220, 120, 255};
+};
+
+enum class ScreenState : uint8_t {
+    Title = 0,
+    Hub,
+    Playing,
+    Settings
 };
 
 } // namespace
@@ -232,13 +282,37 @@ int main(int, char**) {
 
     int selected_primary = 0;
     int selected_secondary = 2; // TheBeeHive
-    bool in_hub = true;
+    ScreenState screen = ScreenState::Title;
+    ScreenState settings_return_to = ScreenState::Title;
+    int title_cursor = 0;
+    int settings_cursor = 0;
+    int pause_cursor = 0;
     bool paused = false;
     chamberborn::GameWorld world;
     world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
                 static_cast<chamberborn::WeaponId>(selected_secondary),
                 meta_save.heat_level);
     world.apply_meta_upgrades(meta_save);
+
+    auto apply_settings_to_runtime = [&]() {
+        audio.sfx_gain = static_cast<float>(meta_save.sfx_volume) / 100.0f;
+        audio.bgm_gain = static_cast<float>(meta_save.bgm_volume) / 100.0f;
+        SDL_SetWindowFullscreen(window, meta_save.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        world.screen_shake_enabled = meta_save.screen_shake;
+        world.aim_assist_enabled = meta_save.aim_assist;
+    };
+    apply_settings_to_runtime();
+
+    auto adjust_setting = [&](int idx, int dir) {
+        if (idx == 0) meta_save.sfx_volume = std::clamp(meta_save.sfx_volume + dir * 10, 0, 100);
+        else if (idx == 1) meta_save.bgm_volume = std::clamp(meta_save.bgm_volume + dir * 10, 0, 100);
+        else if (idx == 2) meta_save.screen_shake = !meta_save.screen_shake;
+        else if (idx == 3) meta_save.aim_assist = !meta_save.aim_assist;
+        else if (idx == 4) meta_save.fullscreen = !meta_save.fullscreen;
+        apply_settings_to_runtime();
+        flush_save();
+    };
+    apply_settings_to_runtime();
     bool run_recorded = false;
     bool running = true;
     uint32_t prev_ticks = SDL_GetTicks();
@@ -247,6 +321,19 @@ int main(int, char**) {
     bool prev_blank = false;
     bool prev_swap = false;
     bool prev_interact = false;
+    std::array<VfxParticle, 64> particles{};
+    auto spawn_vfx = [&](float x, float y, float vx, float vy, float life, SDL_Color col) {
+        for (auto& p : particles) {
+            if (!p.active) {
+                p.active = true;
+                p.x = x; p.y = y;
+                p.vx = vx; p.vy = vy;
+                p.life = life; p.max_life = life;
+                p.col = col;
+                return;
+            }
+        }
+    };
 
     while (running) {
         uint32_t now = SDL_GetTicks();
@@ -262,10 +349,37 @@ int main(int, char**) {
             }
             if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.keysym.sym == SDLK_ESCAPE) {
-                    if (in_hub) running = false;
-                    else if (world.phase == chamberborn::RunPhase::Combat) paused = !paused;
+                    if (screen == ScreenState::Title) running = false;
+                    else if (screen == ScreenState::Hub) screen = ScreenState::Title;
+                    else if (screen == ScreenState::Settings) screen = settings_return_to;
+                    else if (world.phase == chamberborn::RunPhase::Combat) {
+                        paused = !paused;
+                        pause_cursor = 0;
+                    }
                 }
-                if (in_hub) {
+                if (screen == ScreenState::Title) {
+                    if (ev.key.keysym.sym == SDLK_UP || ev.key.keysym.sym == SDLK_w) title_cursor = (title_cursor + 2) % 3;
+                    if (ev.key.keysym.sym == SDLK_DOWN || ev.key.keysym.sym == SDLK_s) title_cursor = (title_cursor + 1) % 3;
+                    if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
+                        if (title_cursor == 0) screen = ScreenState::Hub;
+                        else if (title_cursor == 1) { settings_return_to = ScreenState::Title; settings_cursor = 0; screen = ScreenState::Settings; }
+                        else running = false;
+                    }
+                } else if (screen == ScreenState::Settings) {
+                    if (ev.key.keysym.sym == SDLK_UP || ev.key.keysym.sym == SDLK_w) settings_cursor = (settings_cursor + 5) % 6;
+                    if (ev.key.keysym.sym == SDLK_DOWN || ev.key.keysym.sym == SDLK_s) settings_cursor = (settings_cursor + 1) % 6;
+                    if (ev.key.keysym.sym == SDLK_LEFT || ev.key.keysym.sym == SDLK_a) adjust_setting(settings_cursor, -1);
+                    if (ev.key.keysym.sym == SDLK_RIGHT || ev.key.keysym.sym == SDLK_d) adjust_setting(settings_cursor, 1);
+                    if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
+                        if (settings_cursor == 5) screen = settings_return_to;
+                        else adjust_setting(settings_cursor, 1);
+                    }
+                } else if (screen == ScreenState::Hub) {
+                    if (ev.key.keysym.sym == SDLK_s) {
+                        settings_return_to = ScreenState::Hub;
+                        settings_cursor = 0;
+                        screen = ScreenState::Settings;
+                    }
                     if (ev.key.keysym.sym == SDLK_q) {
                         selected_primary = (selected_primary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
                     }
@@ -296,7 +410,7 @@ int main(int, char**) {
                         if (chamberborn::buy_foundry_upgrade(meta_save, 2)) flush_save();
                     }
                     if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
-                        in_hub = false;
+                        screen = ScreenState::Playing;
                         paused = false;
                         run_recorded = false;
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
@@ -305,8 +419,22 @@ int main(int, char**) {
                         world.apply_meta_upgrades(meta_save);
                     }
                 } else if (paused) {
+                    if (ev.key.keysym.sym == SDLK_UP || ev.key.keysym.sym == SDLK_w) pause_cursor = (pause_cursor + 3) % 4;
+                    if (ev.key.keysym.sym == SDLK_DOWN || ev.key.keysym.sym == SDLK_s) pause_cursor = (pause_cursor + 1) % 4;
                     if (ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_SPACE) {
-                        paused = false;
+                        if (pause_cursor == 0) paused = false;
+                        else if (pause_cursor == 1) { settings_return_to = ScreenState::Playing; settings_cursor = 0; screen = ScreenState::Settings; }
+                        else if (pause_cursor == 2) {
+                            paused = false;
+                            run_recorded = false;
+                            world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                        static_cast<chamberborn::WeaponId>(selected_secondary),
+                                        meta_save.heat_level);
+                            world.apply_meta_upgrades(meta_save);
+                        } else {
+                            paused = false;
+                            screen = ScreenState::Hub;
+                        }
                     } else if (ev.key.keysym.sym == SDLK_r) {
                         paused = false;
                         run_recorded = false;
@@ -316,7 +444,7 @@ int main(int, char**) {
                         world.apply_meta_upgrades(meta_save);
                     } else if (ev.key.keysym.sym == SDLK_TAB) {
                         paused = false;
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                 } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.key.keysym.sym == SDLK_1) world.choose_draft_boon(0);
@@ -328,7 +456,7 @@ int main(int, char**) {
                     if (ev.key.keysym.sym == SDLK_3) world.choose_shrine_option(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory) {
                     if (ev.key.keysym.sym == SDLK_TAB) {
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                     if (ev.key.keysym.sym == SDLK_r) {
                         run_recorded = false;
@@ -343,7 +471,7 @@ int main(int, char**) {
                     }
                 } else if (world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.key.keysym.sym == SDLK_TAB) {
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                     if (ev.key.keysym.sym == SDLK_h) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
@@ -363,7 +491,34 @@ int main(int, char**) {
                 }
             }
             if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
-                if (in_hub) {
+                if (screen == ScreenState::Title) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) title_cursor = (title_cursor + 2) % 3;
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) title_cursor = (title_cursor + 1) % 3;
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
+                        ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                        if (title_cursor == 0) screen = ScreenState::Hub;
+                        else if (title_cursor == 1) { settings_return_to = ScreenState::Title; settings_cursor = 0; screen = ScreenState::Settings; }
+                        else running = false;
+                    }
+                } else if (screen == ScreenState::Settings) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) settings_cursor = (settings_cursor + 5) % 6;
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) settings_cursor = (settings_cursor + 1) % 6;
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) adjust_setting(settings_cursor, -1);
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) adjust_setting(settings_cursor, 1);
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
+                        if (settings_cursor == 5) screen = settings_return_to;
+                        else adjust_setting(settings_cursor, 1);
+                    }
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B ||
+                        ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                        screen = settings_return_to;
+                    }
+                } else if (screen == ScreenState::Hub) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) {
+                        settings_return_to = ScreenState::Hub;
+                        settings_cursor = 0;
+                        screen = ScreenState::Settings;
+                    }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
                         selected_primary = (selected_primary + 1) % static_cast<int>(chamberborn::WeaponId::Count);
                     }
@@ -395,7 +550,7 @@ int main(int, char**) {
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A ||
                         ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
-                        in_hub = false;
+                        screen = ScreenState::Playing;
                         paused = false;
                         run_recorded = false;
                         world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
@@ -406,9 +561,24 @@ int main(int, char**) {
                 } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START &&
                            world.phase == chamberborn::RunPhase::Combat) {
                     paused = !paused;
+                    pause_cursor = 0;
                 } else if (paused) {
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) pause_cursor = (pause_cursor + 3) % 4;
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) pause_cursor = (pause_cursor + 1) % 4;
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) {
-                        paused = false;
+                        if (pause_cursor == 0) paused = false;
+                        else if (pause_cursor == 1) { settings_return_to = ScreenState::Playing; settings_cursor = 0; screen = ScreenState::Settings; }
+                        else if (pause_cursor == 2) {
+                            paused = false;
+                            run_recorded = false;
+                            world.reset(static_cast<chamberborn::WeaponId>(selected_primary),
+                                        static_cast<chamberborn::WeaponId>(selected_secondary),
+                                        meta_save.heat_level);
+                            world.apply_meta_upgrades(meta_save);
+                        } else {
+                            paused = false;
+                            screen = ScreenState::Hub;
+                        }
                     } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
                         paused = false;
                         run_recorded = false;
@@ -418,7 +588,7 @@ int main(int, char**) {
                         world.apply_meta_upgrades(meta_save);
                     } else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
                         paused = false;
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                 } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) world.choose_draft_boon(0);
@@ -430,7 +600,7 @@ int main(int, char**) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) world.choose_shrine_option(2);
                 } else if (world.phase == chamberborn::RunPhase::Victory) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_X) {
                         run_recorded = false;
@@ -446,7 +616,7 @@ int main(int, char**) {
                     }
                 } else if (world.phase == chamberborn::RunPhase::GameOver) {
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_Y) {
-                        in_hub = true;
+                        screen = ScreenState::Hub;
                     }
                     if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                         meta_save.heat_level = (meta_save.heat_level + 1) % 6;
@@ -525,7 +695,7 @@ int main(int, char**) {
         prev_swap = swap_now;
         prev_interact = interact_now;
 
-        if (!in_hub && !paused) {
+        if (screen == ScreenState::Playing && !paused) {
             world.step(dt, input);
         }
         if (!run_recorded && (world.phase == chamberborn::RunPhase::Victory ||
@@ -539,14 +709,49 @@ int main(int, char**) {
             flush_save();
         }
 
-        // Trigger Procedural SFX
-        if (world.events.sfx_shoot) audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
+        // Trigger Procedural SFX & VFX
+        if (world.events.sfx_shoot) {
+            audio.play_tone(320.0f, 110.0f, 0.06f, 0.14f, true);
+            float ca = std::cos(world.player.aim_angle);
+            float sa = std::sin(world.player.aim_angle);
+            spawn_vfx(world.player.x + ca * 18.0f, world.player.y + sa * 18.0f, ca * 140.0f, sa * 140.0f, 0.10f, {255, 235, 130, 255});
+            spawn_vfx(world.player.x, world.player.y, -sa * 70.0f, ca * 70.0f + 40.0f, 0.28f, {215, 175, 75, 255});
+        }
         if (world.events.sfx_reload_ok) audio.play_tone(660.0f, 1120.0f, 0.10f, 0.18f, false);
-        if (world.events.sfx_deflect) audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+        if (world.events.sfx_deflect) {
+            audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+            for (int i = 0; i < 6; ++i) {
+                float a = world.player.aim_angle + (static_cast<float>(i) - 2.5f) * 0.35f;
+                spawn_vfx(world.player.x + std::cos(a) * 20.0f, world.player.y + std::sin(a) * 20.0f,
+                          std::cos(a) * 210.0f, std::sin(a) * 210.0f, 0.18f, {130, 245, 255, 255});
+            }
+        }
         if (world.events.sfx_blank) audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
         if (world.events.sfx_table_flip) audio.play_tone(160.0f, 80.0f, 0.09f, 0.18f, true);
         if (world.events.sfx_hurt) audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
         if (world.events.sfx_urn_break) audio.play_tone(420.0f, 210.0f, 0.07f, 0.15f, true);
+
+        int bgm_mode = 0;
+        if (screen == ScreenState::Playing) {
+            bgm_mode = 1;
+            for (const auto& e : world.enemies) {
+                if (e.active && (e.kind == chamberborn::EnemyKind::GrandCaliberBoss ||
+                                 e.kind == chamberborn::EnemyKind::FurnaceWardenBoss ||
+                                 e.kind == chamberborn::EnemyKind::ChronosAutomatonBoss)) {
+                    bgm_mode = 2;
+                    break;
+                }
+            }
+        }
+        audio.update_bgm(bgm_mode, paused);
+
+        for (auto& p : particles) {
+            if (!p.active) continue;
+            p.life -= dt;
+            if (p.life <= 0.0f) { p.active = false; continue; }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+        }
 
         int shake_x = 0;
         int shake_y = 0;
@@ -558,7 +763,54 @@ int main(int, char**) {
             }
         }
 
-        if (in_hub) {
+        if (screen == ScreenState::Title) {
+            SDL_SetRenderDrawColor(renderer, 14, 12, 20, 255);
+            SDL_RenderClear(renderer);
+            draw_text(renderer, "CHAMBERBORN", 265, 110, 5, {245, 205, 95, 255});
+            draw_text(renderer, "TWIN-STICK BULLET-HELL ROGUELITE   V1.0", 205, 175, 2, {180, 225, 255, 255});
+
+            const char* items[3] = {"ENTER FOUNDRY HUB", "SETTINGS", "QUIT"};
+            for (int i = 0; i < 3; ++i) {
+                bool sel = (title_cursor == i);
+                SDL_Color col = sel ? SDL_Color{255, 230, 120, 255} : SDL_Color{180, 185, 200, 255};
+                char tbuf[64];
+                std::snprintf(tbuf, sizeof(tbuf), "%s %s", sel ? ">" : " ", items[i]);
+                draw_text(renderer, tbuf, 320, 275 + i * 48, 3, col);
+            }
+
+            draw_text(renderer, "[UP/DN] SELECT   [A/ENTER] CONFIRM", 250, 485, 2, {140, 210, 180, 255});
+            SDL_RenderPresent(renderer);
+            continue;
+        }
+
+        if (screen == ScreenState::Settings) {
+            SDL_SetRenderDrawColor(renderer, 16, 14, 24, 255);
+            SDL_RenderClear(renderer);
+            draw_text(renderer, "CHAMBERBORN // SETTINGS", 250, 64, 3, {245, 210, 110, 255});
+
+            char sbuf[96];
+            const char* labels[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, "BACK"};
+            char row0[64], row1[64], row2[64], row3[64], row4[64];
+            std::snprintf(row0, sizeof(row0), "SFX VOLUME:    < %3d%% >", meta_save.sfx_volume);
+            std::snprintf(row1, sizeof(row1), "BGM VOLUME:    < %3d%% >", meta_save.bgm_volume);
+            std::snprintf(row2, sizeof(row2), "SCREEN SHAKE:  < %s >", meta_save.screen_shake ? "ON " : "OFF");
+            std::snprintf(row3, sizeof(row3), "AIM ASSIST:    < %s >", meta_save.aim_assist ? "ON " : "OFF");
+            std::snprintf(row4, sizeof(row4), "FULLSCREEN:    < %s >", meta_save.fullscreen ? "ON " : "OFF");
+            labels[0] = row0; labels[1] = row1; labels[2] = row2; labels[3] = row3; labels[4] = row4;
+
+            for (int i = 0; i < 6; ++i) {
+                bool sel = (settings_cursor == i);
+                SDL_Color col = sel ? SDL_Color{255, 230, 120, 255} : SDL_Color{185, 195, 215, 255};
+                std::snprintf(sbuf, sizeof(sbuf), "%s %s", sel ? ">" : " ", labels[i]);
+                draw_text(renderer, sbuf, 230, 155 + i * 48, 2, col);
+            }
+
+            draw_text(renderer, "[L/R] ADJUST   [A/ENTER] TOGGLE   [B/ESC] BACK", 170, 495, 2, {140, 210, 180, 255});
+            SDL_RenderPresent(renderer);
+            continue;
+        }
+
+        if (screen == ScreenState::Hub) {
             SDL_SetRenderDrawColor(renderer, 18, 16, 24, 255);
             SDL_RenderClear(renderer);
             char hbuf[160];
@@ -607,7 +859,7 @@ int main(int, char**) {
                           meta_save.blank_rank, chamberborn::upgrade_cost(2, meta_save.blank_rank));
             draw_text(renderer, hbuf, 140, 428, 2, {210, 170, 255, 255});
 
-            draw_text(renderer, "PRESS [ENTER / A / START] TO DESCEND", 210, 495, 2, {255, 220, 110, 255});
+            draw_text(renderer, "PRESS [ENTER / A / START] TO DESCEND   [S/BACK] SETTINGS", 110, 495, 2, {255, 220, 110, 255});
             SDL_RenderPresent(renderer);
             continue;
         }
@@ -750,6 +1002,7 @@ int main(int, char**) {
             if (e.kind == chamberborn::EnemyKind::SniperLantern) ec = {200, 60, 190, 255};
             if (e.kind == chamberborn::EnemyKind::GrandCaliberBoss) ec = {240, 190, 60, 255};
             if (e.kind == chamberborn::EnemyKind::CrucibleBrute) ec = {195, 85, 40, 255};
+            if (e.hit_flash > 0.0f) ec = {255, 250, 210, 255};
             if (e.kind == chamberborn::EnemyKind::FuseImp) ec = {255, 200, 65, 255};
             if (e.kind == chamberborn::EnemyKind::FurnaceWardenBoss) ec = {255, 95, 35, 255};
             if (e.kind == chamberborn::EnemyKind::PendulumKnight) ec = {120, 175, 235, 255};
@@ -842,6 +1095,14 @@ int main(int, char**) {
                         static_cast<int>(b.radius));
         }
 
+        // VFX Particles
+        for (const auto& p : particles) {
+            if (!p.active) continue;
+            SDL_SetRenderDrawColor(renderer, p.col.r, p.col.g, p.col.b, 255);
+            SDL_Rect pr{x_off + static_cast<int>(p.x) - 2, y_off + static_cast<int>(p.y) - 2, 4, 4};
+            SDL_RenderFillRect(renderer, &pr);
+        }
+
         // Boss Health Bar (top of arena)
         for (const auto& e : world.enemies) {
             if (!e.active) continue;
@@ -866,12 +1127,22 @@ int main(int, char**) {
         // Overlays
         if (paused) {
             SDL_SetRenderDrawColor(renderer, 12, 10, 20, 225);
-            SDL_Rect ov{200, 170, 560, 260};
+            SDL_Rect ov{200, 150, 560, 295};
             SDL_RenderFillRect(renderer, &ov);
-            draw_text(renderer, "PAUSED", 415, 195, 3, {255, 220, 110, 255});
-            draw_text(renderer, "[A / ENTER] RESUME", 300, 265, 2, {130, 255, 170, 255});
-            draw_text(renderer, "[X / R] RESTART RUN", 300, 305, 2, {130, 220, 255, 255});
-            draw_text(renderer, "[Y / TAB] FOUNDRY HUB", 300, 345, 2, {255, 180, 130, 255});
+            draw_text(renderer, "PAUSED", 415, 175, 3, {255, 220, 110, 255});
+            const char* pitems[4] = {
+                "RESUME",
+                "SETTINGS",
+                "RESTART RUN [X/R]",
+                "FOUNDRY HUB [Y/TAB]"
+            };
+            for (int i = 0; i < 4; ++i) {
+                bool sel = (pause_cursor == i);
+                char pbuf[64];
+                std::snprintf(pbuf, sizeof(pbuf), "%s %s", sel ? ">" : " ", pitems[i]);
+                draw_text(renderer, pbuf, 275, 240 + i * 40, 2,
+                          sel ? SDL_Color{255, 235, 130, 255} : SDL_Color{170, 215, 240, 255});
+            }
         } else if (world.phase == chamberborn::RunPhase::BoonDraft) {
             SDL_SetRenderDrawColor(renderer, 12, 10, 20, 220);
             SDL_Rect ov{120, 130, 720, 340};

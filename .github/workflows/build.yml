@@ -49,11 +49,22 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j
           ctest --test-dir build --output-on-failure
+      - name: Package PortMaster Zip
+        run: |
+          mkdir -p pm_stage/chamberborn
+          cp portmaster/Chamberborn.sh pm_stage/
+          chmod +x pm_stage/Chamberborn.sh
+          cp portmaster/chamberborn/port.json pm_stage/chamberborn/
+          cp build/chamberborn pm_stage/chamberborn/chamberborn.aarch64
+          chmod +x pm_stage/chamberborn/chamberborn.aarch64
+          cd pm_stage && zip -r ../chamberborn-portmaster.zip Chamberborn.sh chamberborn/
       - uses: actions/upload-artifact@v4
         with:
           retention-days: 3
           name: chamberborn-linux-arm64
-          path: build/chamberborn
+          path: |
+            build/chamberborn
+            chamberborn-portmaster.zip
 
   build-windows:
     if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch'

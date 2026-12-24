@@ -201,6 +201,7 @@ struct Enemy {
     float poison_timer = 0.0f;
     float stasis_timer = 0.0f;
     float aim_angle = 0.0f;
+    float hit_flash = 0.0f;
     bool phase2 = false;
     bool is_elite = false;
 };
@@ -243,6 +244,11 @@ struct MetaSaveData {
     uint32_t unlocked_aspects_mask = 0u;
     uint32_t selected_aspects_mask = 0u;
     int equipped_keepsake = 0;
+    int sfx_volume = 80;
+    int bgm_volume = 60;
+    bool screen_shake = true;
+    bool aim_assist = true;
+    bool fullscreen = false;
 };
 
 inline bool is_aspect_unlocked(const MetaSaveData& data, WeaponId id) {
@@ -312,7 +318,12 @@ inline std::string serialize_save(const MetaSaveData& data) {
         << "unlocked_weapons_mask=" << data.unlocked_weapons_mask << "\n"
         << "unlocked_aspects_mask=" << data.unlocked_aspects_mask << "\n"
         << "selected_aspects_mask=" << data.selected_aspects_mask << "\n"
-        << "equipped_keepsake=" << data.equipped_keepsake << "\n";
+        << "equipped_keepsake=" << data.equipped_keepsake << "\n"
+        << "sfx_volume=" << data.sfx_volume << "\n"
+        << "bgm_volume=" << data.bgm_volume << "\n"
+        << "screen_shake=" << (data.screen_shake ? 1 : 0) << "\n"
+        << "aim_assist=" << (data.aim_assist ? 1 : 0) << "\n"
+        << "fullscreen=" << (data.fullscreen ? 1 : 0) << "\n";
     return out.str();
 }
 
@@ -342,6 +353,11 @@ inline bool deserialize_save(const std::string& text, MetaSaveData& out) {
             else if (key == "unlocked_aspects_mask") { out.unlocked_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
             else if (key == "selected_aspects_mask") { out.selected_aspects_mask = static_cast<uint32_t>(std::max(0, iv)); any = true; }
             else if (key == "equipped_keepsake") { out.equipped_keepsake = std::clamp(iv, 0, static_cast<int>(KeepsakeId::Count) - 1); any = true; }
+            else if (key == "sfx_volume") { out.sfx_volume = std::clamp(iv, 0, 100); any = true; }
+            else if (key == "bgm_volume") { out.bgm_volume = std::clamp(iv, 0, 100); any = true; }
+            else if (key == "screen_shake") { out.screen_shake = (iv != 0); any = true; }
+            else if (key == "aim_assist") { out.aim_assist = (iv != 0); any = true; }
+            else if (key == "fullscreen") { out.fullscreen = (iv != 0); any = true; }
         } catch (...) {
             continue;
         }
@@ -458,6 +474,9 @@ public:
     float blank_flash_timer = 0.0f;
     float shake_timer = 0.0f;
     float shake_intensity = 0.0f;
+    float hit_stop_timer = 0.0f;
+    bool screen_shake_enabled = true;
+    bool aim_assist_enabled = true;
     uint32_t rng_state = 0xC4A3B317u;
 
     FrameEvents events{};
@@ -496,6 +515,7 @@ public:
         blank_flash_timer = 0.0f;
         shake_timer = 0.0f;
         shake_intensity = 0.0f;
+        hit_stop_timer = 0.0f;
         events = FrameEvents{};
         spawn_room(room_index);
     }
@@ -518,6 +538,8 @@ public:
         player.keepsake = static_cast<KeepsakeId>(std::clamp(meta.equipped_keepsake, 0, static_cast<int>(KeepsakeId::Count) - 1));
         player.armor = 1 + meta.armor_rank + (player.keepsake == KeepsakeId::AegisShard ? 1 : 0);
         player.blanks = 2 + meta.blank_rank;
+        screen_shake_enabled = meta.screen_shake;
+        aim_assist_enabled = meta.aim_assist;
         for (int i = 0; i < 2; ++i) {
             player.slots[i].aspect = is_aspect_selected(meta, player.slots[i].id)
                                          ? AspectId::Awakened
@@ -617,6 +639,10 @@ public:
         if (blank_flash_timer > 0.0f) blank_flash_timer = std::max(0.0f, blank_flash_timer - dt);
         if (shake_timer > 0.0f) shake_timer = std::max(0.0f, shake_timer - dt);
         if (phase != RunPhase::Combat) return;
+        if (hit_stop_timer > 0.0f) {
+            hit_stop_timer = std::max(0.0f, hit_stop_timer - dt);
+            return;
+        }
         run_time_sec += dt;
 
         update_player(dt, in);
@@ -655,6 +681,7 @@ private:
     }
 
     void add_shake(float duration, float intensity) {
+        if (!screen_shake_enabled) return;
         shake_timer = std::max(shake_timer, duration);
         shake_intensity = std::max(shake_intensity, intensity);
     }
@@ -952,7 +979,26 @@ private:
 
         float aim_mag = std::sqrt(in.aim_x * in.aim_x + in.aim_y * in.aim_y);
         if (aim_mag > 0.2f) {
-            player.aim_angle = std::atan2(in.aim_y, in.aim_x);
+            float raw_angle = std::atan2(in.aim_y, in.aim_x);
+            if (aim_assist_enabled) {
+                float best_diff = 0.22f; // ~12.6 deg cone
+                float best_ang = raw_angle;
+                for (const auto& e : enemies) {
+                    if (!e.active) continue;
+                    float dx = e.x - player.x;
+                    float dy = e.y - player.y;
+                    if (dx * dx + dy * dy > 420.0f * 420.0f) continue;
+                    float ea = std::atan2(dy, dx);
+                    float diff = std::atan2(std::sin(ea - raw_angle), std::cos(ea - raw_angle));
+                    if (std::abs(diff) < std::abs(best_diff)) {
+                        best_diff = diff;
+                        best_ang = raw_angle + diff * 0.35f;
+                    }
+                }
+                player.aim_angle = best_ang;
+            } else {
+                player.aim_angle = raw_angle;
+            }
         }
 
         // Dodge Roll (LT)
@@ -1023,6 +1069,7 @@ private:
             blank_flash_timer = 0.28f;
             events.sfx_blank = true;
             add_shake(0.22f, 7.0f);
+            hit_stop_timer = std::max(hit_stop_timer, 0.038f);
             for (auto& b : bullets) {
                 if (b.active && !b.from_player) {
                     if (has_boon(BoonSlot::SoulBlank, PatronId::Aegis9)) {
@@ -1106,6 +1153,7 @@ private:
                     reflected_count++;
                     events.sfx_deflect = true;
                     add_shake(0.08f, 3.0f);
+                    hit_stop_timer = std::max(hit_stop_timer, 0.032f);
                 }
             }
             float bash_r = has_duo_volt_venom() ? 60.0f : 36.0f;
@@ -1226,10 +1274,16 @@ private:
         if (!e.active) return;
         damage_dealt += std::min(dmg, std::max(0.0f, e.hp));
         e.hp -= dmg;
+        e.hit_flash = 0.09f;
         if (e.hp <= 0.0f) {
             e.active = false;
             kills++;
             if (e.is_elite) elites_slain++;
+            if (e.is_elite || e.kind == EnemyKind::GrandCaliberBoss ||
+                e.kind == EnemyKind::FurnaceWardenBoss ||
+                e.kind == EnemyKind::ChronosAutomatonBoss) {
+                hit_stop_timer = std::max(hit_stop_timer, 0.045f);
+            }
             casings_earned += 2 + heat_level + (e.is_elite ? 4 : 0);
             if (e.kind == EnemyKind::FuseImp) {
                 for (int i = 0; i < 6; ++i) {
@@ -1245,6 +1299,7 @@ private:
     void update_enemies(float dt) {
         for (auto& e : enemies) {
             if (!e.active) continue;
+            if (e.hit_flash > 0.0f) e.hit_flash = std::max(0.0f, e.hit_flash - dt);
 
             if (e.burn_timer > 0.0f) {
                 e.burn_timer = std::max(0.0f, e.burn_timer - dt);

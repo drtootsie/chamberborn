@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "name": "chamberborn.zip",
+  "items": [
+    "Chamberborn.sh",
+    "chamberborn"
+  ],
+  "items_opt": [],
+  "attr": {
+    "title": "Chamberborn",
+    "porter": [
+      "Pepper Pancoast"
+    ],
+    "desc": "Twin-stick bullet-hell roguelite (Enter the Gungeon x Hades) built with C++20 and SDL2.",
+    "inst": "Gamepad-first (zero L3/R3 required). Copy Chamberborn.sh and chamberborn/ into your ports directory.",
+    "genres": [
+      "action"
+    ],
+    "porter_url": "https://github.com/drtootsie/chamberborn",
+    "reqs": [],
+    "arch": [
+      "aarch64"
+    ]
+  }
+}
