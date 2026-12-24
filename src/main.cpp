@@ -321,6 +321,12 @@ int main(int, char**) {
     bool prev_blank = false;
     bool prev_swap = false;
     bool prev_interact = false;
+    int last_banner_room = -1;
+    float banner_timer = 0.0f;
+    char banner_text[64] = "";
+    auto trigger_rumble = [&](uint16_t lo, uint16_t hi, uint32_t ms) {
+        if (pad) SDL_GameControllerRumble(pad, lo, hi, ms);
+    };
     std::array<VfxParticle, 64> particles{};
     auto spawn_vfx = [&](float x, float y, float vx, float vy, float life, SDL_Color col) {
         for (auto& p : particles) {
@@ -697,7 +703,23 @@ int main(int, char**) {
 
         if (screen == ScreenState::Playing && !paused) {
             world.step(dt, input);
+            if (world.room_index != last_banner_room) {
+                last_banner_room = world.room_index;
+                if (world.room_index == 1) { std::snprintf(banner_text, sizeof(banner_text), "BIOME I // BRASS CATACOMBS"); banner_timer = 1.6f; }
+                else if (world.room_index == 6) { std::snprintf(banner_text, sizeof(banner_text), "BIOME II // GUNPOWDER FOUNDRY"); banner_timer = 1.6f; }
+                else if (world.room_index == 11) { std::snprintf(banner_text, sizeof(banner_text), "BIOME III // CLOCKWORK VAULT"); banner_timer = 1.6f; }
+                else if (world.room_index == 16) { std::snprintf(banner_text, sizeof(banner_text), "ENDLESS // CHAOS SPIRE"); banner_timer = 1.6f; }
+                else if (world.room_index % 5 == 0) {
+                    int bc = (world.room_index / 5) % 3;
+                    const char* bn = (bc == 1) ? "BOSS // THE GRAND CALIBER"
+                                   : (bc == 2) ? "BOSS // FURNACE WARDEN"
+                                               : "BOSS // CHRONOS AUTOMATON";
+                    std::snprintf(banner_text, sizeof(banner_text), "%s", bn);
+                    banner_timer = 1.8f;
+                }
+            }
         }
+        if (banner_timer > 0.0f) banner_timer = std::max(0.0f, banner_timer - dt);
         if (!run_recorded && (world.phase == chamberborn::RunPhase::Victory ||
                               world.phase == chamberborn::RunPhase::GameOver)) {
             run_recorded = true;
@@ -717,18 +739,28 @@ int main(int, char**) {
             spawn_vfx(world.player.x + ca * 18.0f, world.player.y + sa * 18.0f, ca * 140.0f, sa * 140.0f, 0.10f, {255, 235, 130, 255});
             spawn_vfx(world.player.x, world.player.y, -sa * 70.0f, ca * 70.0f + 40.0f, 0.28f, {215, 175, 75, 255});
         }
-        if (world.events.sfx_reload_ok) audio.play_tone(660.0f, 1120.0f, 0.10f, 0.18f, false);
+        if (world.events.sfx_reload_ok) {
+            audio.play_tone(660.0f, 1120.0f, 0.10f, 0.18f, false);
+            trigger_rumble(0x3000, 0x5000, 35);
+        }
         if (world.events.sfx_deflect) {
             audio.play_tone(920.0f, 1480.0f, 0.08f, 0.18f, false);
+            trigger_rumble(0x6000, 0xA000, 60);
             for (int i = 0; i < 6; ++i) {
                 float a = world.player.aim_angle + (static_cast<float>(i) - 2.5f) * 0.35f;
                 spawn_vfx(world.player.x + std::cos(a) * 20.0f, world.player.y + std::sin(a) * 20.0f,
                           std::cos(a) * 210.0f, std::sin(a) * 210.0f, 0.18f, {130, 245, 255, 255});
             }
         }
-        if (world.events.sfx_blank) audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
+        if (world.events.sfx_blank) {
+            audio.play_tone(180.0f, 45.0f, 0.25f, 0.28f, true);
+            trigger_rumble(0xC000, 0xFFFF, 160);
+        }
         if (world.events.sfx_table_flip) audio.play_tone(160.0f, 80.0f, 0.09f, 0.18f, true);
-        if (world.events.sfx_hurt) audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
+        if (world.events.sfx_hurt) {
+            audio.play_tone(140.0f, 60.0f, 0.14f, 0.25f, true);
+            trigger_rumble(0xA000, 0x8000, 120);
+        }
         if (world.events.sfx_urn_break) audio.play_tone(420.0f, 210.0f, 0.07f, 0.15f, true);
 
         int bgm_mode = 0;
@@ -1101,6 +1133,16 @@ int main(int, char**) {
             SDL_SetRenderDrawColor(renderer, p.col.r, p.col.g, p.col.b, 255);
             SDL_Rect pr{x_off + static_cast<int>(p.x) - 2, y_off + static_cast<int>(p.y) - 2, 4, 4};
             SDL_RenderFillRect(renderer, &pr);
+        }
+
+        // Biome / Boss Intro Banner
+        if (banner_timer > 0.0f && world.phase == chamberborn::RunPhase::Combat && !paused) {
+            SDL_SetRenderDrawColor(renderer, 14, 12, 22, 210);
+            SDL_Rect br{220, 114, 520, 34};
+            SDL_RenderFillRect(renderer, &br);
+            SDL_SetRenderDrawColor(renderer, 245, 205, 95, 255);
+            SDL_RenderDrawRect(renderer, &br);
+            draw_text(renderer, banner_text, 255, 123, 2, {255, 225, 130, 255});
         }
 
         // Boss Health Bar (top of arena)
