@@ -433,6 +433,29 @@ int main() {
         REQUIRE(world.enemies[0].hit_flash > 0.0f);
     }
 
-    std::printf("chamberborn_smoke: all 19 deterministic tests passed.\n");
+    // 20. All 6 Duo Synergies & Biome 2 Foundry / Biome 3 Vault verification
+    {
+        GameWorld world;
+        world.reset(WeaponId::RevolverOfAsh, WeaponId::TheBeeHive, 0);
+        world.player.boons[static_cast<size_t>(BoonSlot::DodgeRoll)] = PatronId::Miasma;
+        world.player.boons[static_cast<size_t>(BoonSlot::ActiveReload)] = PatronId::Keraunos;
+        world.player.boons[static_cast<size_t>(BoonSlot::GunBash)] = PatronId::Aegis9;
+        world.player.boons[static_cast<size_t>(BoonSlot::SoulBlank)] = PatronId::Pyre;
+        REQUIRE(world.has_duo_acid_rain());
+        REQUIRE(world.has_duo_molten_mirror());
+        REQUIRE(world.has_duo_volt_venom());
+        REQUIRE(world.has_duo_iron_tempest());
+
+        world.player.boons[static_cast<size_t>(BoonSlot::GunBash)] = PatronId::Kronik;
+        REQUIRE(world.has_duo_overclocked());
+        REQUIRE(world.has_duo_chrono_forge());
+
+        world.room_index = 6;
+        REQUIRE(world.current_biome() == BiomeId::GunpowderFoundry);
+        world.room_index = 11;
+        REQUIRE(world.current_biome() == BiomeId::ClockworkVault);
+    }
+
+    std::printf("chamberborn_smoke: all 20 deterministic tests passed.\n");
     return 0;
 }
