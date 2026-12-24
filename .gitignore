@@ -3,3 +3,4 @@ build-uwp/
 staging/
 *.appx
 .vs/
+.aidlc/*/ops-status.json
